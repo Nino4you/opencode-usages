@@ -108,3 +108,26 @@ Anbieter ein einklappbares Untermenü im Stil des Claude-Teils:
 - **Farben/Warnungen:** wie bei Claude (50/80 %; Toast bei 80 und 95 % je Fenster und Anbieter).
 - **Befehle:** `/usages` (alle Anbieter), `/usage-claude`, `/usage-go` (Details je Anbieter); später `/usage-agy`.
 - **Name:** Plugin `usages` (Ordner `~/.config/opencode/tui-plugins/usages`), ersetzt `claude-usage`.
+
+---
+
+## Dashboard (`/usages`, freigegeben 2026-11-30 – „mach“)
+
+Vollbild-Seite (Plugin-Route) statt kleinem Fenster; `/usage-claude` und `/usage-go` bleiben Detailfenster.
+
+- **Zeitraum:** 7 / 30 / 90 Tage (←/→), Tage in `Europe/Berlin`.
+- **Limits:** alle Anbieter kompakt (wie Leiste).
+- **Tokens pro Tag:** gestapeltes Säulendiagramm nach Anbieter (Claude, OpenCode Go, OpenAI, Kostenlos, Sonstige).
+- **Gesamt:** Tokens (Eingabe, Ausgabe, Cache lesen/schreiben), API-Gegenwert, tatsächlich bezahlt, „gespart“.
+- **Tabellen:** je Anbieter und je Modell (Tokens, Cache-Anteil, API-Gegenwert); Claude zusätzlich „Claude Code direkt“ vs. „über OpenCode“.
+- **Quellen (jede Anfrage genau einmal):**
+  - Claude: Claude-Code-Protokolle `~/.claude/projects/**/*.jsonl` (alle `entrypoint`s; dedupliziert über `message.id` + `requestId`),
+    enthalten auch OpenCodes `claude-agent`-Nutzung (`entrypoint: "opencode"`).
+  - Alle anderen: OpenCode-Statistik `GET /api/experimental/session/stats?from&to&timezone` je Tag, **ohne** `claude-agent`.
+    Vergangene Tage werden zwischengespeichert, nur „heute“ neu abgefragt.
+- **API-Gegenwert:** Listenpreise von models.dev (`https://models.dev/api.json`, 1× täglich, nur benötigte Anbieter gespeichert).
+  Claude-Cache-Schreiben: 5 min = `cache_write`, 1 h = 2 × `input`. Reasoning wird zum Ausgabepreis gerechnet.
+  Kontext-Staffelpreise (> 272k) werden ignoriert → Gegenwert eher etwas zu niedrig. Unbekanntes Modell → „–“.
+- **Bezahlt / gespart:** Abo-Preise als Plugin-Option `subscriptions`, Standard Claude Pro 20 $/Monat (Listenpreis),
+  OpenCode Go 10 $/Monat (Doku); anteilig auf den Zeitraum (Monat = 30,44 Tage); dazu tatsächliche Go-Kosten aus der Statistik.
+- **Tasten:** ←/→ Zeitraum, `r` neu laden, `esc`/`q` zurück.

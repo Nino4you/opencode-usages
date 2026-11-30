@@ -151,3 +151,40 @@ nextWarnings(state: WarnState, provider: { id: string; name: string }, meters: M
   mit drei Prozentwerten; Antigravity „nicht eingerichtet“; `/usage-go` zeigt 3 Fenster mit Reset-Zeiten; `/usages` zeigt
   alle Anbieter; Context/MCP-Abschnitte unverändert; Log ohne Fehler
 - [ ] **Step 4:** commit `feat: Usages mit Claude, OpenCode Go, Antigravity`
+
+---
+
+## Dashboard (Spec: DESIGN.md › Dashboard)
+
+Review Focus (zusätzlich): Sommer-/Winterzeit-Tage (23/25 h) im Zeitraum; doppelte Protokollzeilen derselben Antwort;
+Modell ohne Preis; leerer Zeitraum (keine Nutzung) → Diagramm leer statt Absturz; große Protokolle (131 MB) dürfen die
+Oberfläche nicht minutenlang blockieren.
+
+### Task 5: Statistik-Logik (`stats.ts`, `stats.test.ts`)
+
+**Interfaces – Produces:**
+```ts
+type Tokens = { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number }
+type Price = { input: number; output: number; cacheRead: number; cacheWrite: number }   // $ pro 1 Mio.
+type Row = { date: string; group: Group; source: "claude-code" | "opencode"; provider: string; model: string; tokens: Tokens; cost: number }
+type Group = "Claude" | "OpenCode Go" | "OpenAI" | "Kostenlos" | "Sonstige"
+dayWindows(now: Date, days: number, tz: string): { date: string; from: number; to: number }[]   // ältester zuerst, lokale Mitternacht
+parseTranscript(text: string): ClaudeEntry[]          // nur assistant-Zeilen mit usage; id = `${message.id}:${requestId}`
+claudeRows(entries: ClaudeEntry[], tz: string): Row[] // dedupliziert (größte output_tokens je id), je Tag+Modell+Quelle
+openCodeRows(date: string, statsData: unknown): Row[]  // ohne providerID "claude-agent"
+priceIndex(catalog: unknown): Record<string, Price>   // Schlüssel "provider/model"
+priceFor(row: Row, index): Price | null                // Claude → "anthropic/<model>", sonst "<provider>/<model>", "-free" → 0
+apiValue(t: Tokens, p: Price): number                  // $; 1h-Cache = 2 × input, reasoning zum output-Preis
+summarize(rows: Row[], index, dates: string[]): Summary   // Summen gesamt, je Gruppe, je Modell, je Tag×Gruppe, Claude je Quelle
+columns(values: number[][], height: number): (number | null)[][]   // gestapelte Säulen → Zeilen (oben→unten) mit Gruppen-Index je Zelle
+formatTokens(n: number): string                        // 950 → "950", 1234 → "1,2 k", 42_800_000 → "42,8 M", 289_600_000 → "290 M"
+formatUSD(n: number): string                            // 0.9032 → "0,90 $", 214.4 → "214 $"
+```
+- [ ] Tests zuerst (inkl. DST: `dayWindows` um 2026-10-25 → 25-h-Tag; doppelte Protokollzeilen; Modell ohne Preis → `null`), dann umsetzen, `bun test` grün, commit.
+
+### Task 6: Dashboard-Seite + Datenladen (`dashboard.tsx`, `tui.tsx`)
+
+- Route `usages.dashboard` (`ui.router.register`), `/usages` navigiert dorthin und merkt sich die vorherige Route; Tasten ←/→/r/esc/q.
+- Laden: Statistik je Tag über `context.client.experimental.session.stats` (vergangene Tage im Speicher `days`), Protokolle
+  dateiweise mit `await` zwischen Dateien (Cache nach Pfad+Größe+mtime), models.dev 1×/Tag (Speicher `prices`).
+- Abschnitte laut DESIGN.md; Sichtprüfung in tmux; commit.
