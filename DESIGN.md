@@ -81,3 +81,30 @@ PRoot läuft auf UTC → Anzeige in `Europe/Berlin` (als Plugin-Option `timeZone
 
 ## Dem Umsetzer überlassen
 JSX-Setup für lokale TUI-Plugins, exakte Event-Namen, Fenstergröße, Formatierung von Restzeiten.
+
+---
+
+## Erweiterung „Usages“ (freigegeben 2026-11-30)
+
+Ein Abschnitt **Usages** unten in der rechten Leiste (Slot `sidebar.footer`, vor dem Projektpfad), darunter je
+Anbieter ein einklappbares Untermenü im Stil des Claude-Teils:
+
+```
+▼ Usages
+  ▼ Claude Pro                  vor 1 min
+    5 Std  ██▊────────────────   14 %
+           Reset 18:40 · in 4 h 39
+    Woche  ██▊────────────────   14 %
+           Reset Sa 03:00 · in 4 T
+  ▶ OpenCode Go        2 % · 20 % · 22 %
+  ▶ Antigravity       nicht eingerichtet
+```
+
+- **Anbieter:** Claude (wie bisher), **OpenCode Go** (5 Std = `rolling`, Woche = `weekly`, Monat = `monthly`),
+  **Antigravity** als Platzhalter „nicht eingerichtet“ – Daten werden angeschlossen, sobald es eingerichtet ist.
+- **Go-Daten:** über OpenCodes eigenen Server (`GET /api/experimental/usage/limits` → `data.go`, Zeiten in ms) –
+  kein eigener Schlüssel. Fehlt `go` (kein Abo/kein Login) → „nicht verbunden“.
+- **Einklappen:** „Usages“ und jeder Anbieter einzeln, Zustand gespeichert; eingeklappt die Prozente als Kurzform.
+- **Farben/Warnungen:** wie bei Claude (50/80 %; Toast bei 80 und 95 % je Fenster und Anbieter).
+- **Befehle:** `/usages` (alle Anbieter), `/usage-claude`, `/usage-go` (Details je Anbieter); später `/usage-agy`.
+- **Name:** Plugin `usages` (Ordner `~/.config/opencode/tui-plugins/usages`), ersetzt `claude-usage`.

@@ -15,6 +15,8 @@ export type Snapshot = {
   extra: { enabled: boolean; used: string; limit: string } | null
   fetchedAt: Date
 }
+/** Ein Limit-Fenster eines Anbieters; key ist stabil und dient als Warn-Schlüssel. */
+export type Meter = { key: string; label: string; window: Window }
 export type Creds = { token: string; expiresAt: number; plan: string }
 export type FetchResult =
   | { ok: true; snapshot: Snapshot }
@@ -267,22 +269,52 @@ function resetKey(at: Date | null): string | null {
   return at ? new Date(Math.round(at.getTime() / MINUTE) * MINUTE).toISOString() : null
 }
 
-export function nextWarnings(state: WarnState, snap: Snapshot): { state: WarnState; messages: string[] } {
-  const windows: [string, string, Window | null][] = [
-    ["session", "5 Std", snap.session],
-    ["week", "Woche", snap.week],
-    ...snap.weekModels.map((m): [string, string, Window] => [`week-${m.label}`, `Woche ${m.label}`, m.window]),
-  ]
+export function claudeMeters(s: Snapshot): Meter[] {
+  const meters: Meter[] = []
+  if (s.session) meters.push({ key: "session", label: "5 Std", window: s.session })
+  if (s.week) meters.push({ key: "week", label: "Woche", window: s.week })
+  for (const m of s.weekModels) meters.push({ key: `week-${m.label}`, label: `Woche ${m.label}`, window: m.window })
+  return meters
+}
+
+/** `data` aus OpenCodes GET /api/experimental/usage/limits → Go-Fenster, oder null ohne Go-Abo. */
+export function parseGoLimits(json: unknown): Meter[] | null {
+  if (!isObject(json) || !isObject(json.go)) return null
+  const go = json.go
+  const meters: Meter[] = []
+  for (const [key, label] of [
+    ["rolling", "5 Std"],
+    ["weekly", "Woche"],
+    ["monthly", "Monat"],
+  ] as const) {
+    const m = go[key]
+    if (!isObject(m) || typeof m.percent !== "number") continue
+    const resetsAt = typeof m.resetsAt === "number" ? new Date(m.resetsAt) : null
+    meters.push({ key, label, window: { percent: Math.round(m.percent), resetsAt } })
+  }
+  return meters.length ? meters : null
+}
+
+export function summary(meters: Meter[]): string {
+  return meters.map((m) => `${m.window.percent} %`).join(" · ")
+}
+
+export function nextWarnings(
+  state: WarnState,
+  provider: { id: string; name: string },
+  meters: Meter[],
+): { state: WarnState; messages: string[] } {
   const next: WarnState = { ...state }
   const messages: string[] = []
-  for (const [key, label, window] of windows) {
-    if (!window) continue
-    const resetsAt = resetKey(window.resetsAt)
+  for (const meter of meters) {
+    const key = `${provider.id}:${meter.key}`
+    const resetsAt = resetKey(meter.window.resetsAt)
     const prev = state[key]
     const notified = prev && prev.resetsAt === resetsAt ? prev.notified : 0
-    const threshold = window.percent >= 95 ? 95 : window.percent >= 80 ? 80 : 0
+    const percent = meter.window.percent
+    const threshold = percent >= 95 ? 95 : percent >= 80 ? 80 : 0
     if (threshold > notified) {
-      messages.push(`Claude ${label}: ${window.percent} % verbraucht`)
+      messages.push(`${provider.name} ${meter.label}: ${percent} % verbraucht`)
       next[key] = { resetsAt, notified: threshold }
     } else {
       next[key] = { resetsAt, notified }
@@ -290,4 +322,3 @@ export function nextWarnings(state: WarnState, snap: Snapshot): { state: WarnSta
   }
   return { state: next, messages }
 }
-

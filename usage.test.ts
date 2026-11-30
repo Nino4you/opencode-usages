@@ -4,6 +4,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   bar,
+  claudeMeters,
+  parseGoLimits,
+  summary,
+  type Meter,
   fetchUsage,
   formatAge,
   formatClock,
@@ -16,7 +20,6 @@ import {
   nextWarnings,
   parseUsage,
   type Creds,
-  type Snapshot,
 } from "./usage"
 
 const TZ = "Europe/Berlin"
@@ -263,34 +266,83 @@ describe("shouldFetch", () => {
   })
 })
 
-describe("nextWarnings", () => {
-  const snap = (percent: number, resetsAt = "2026-12-05T02:00:00.000Z"): Snapshot => ({
-    plan: "Pro",
-    session: null,
-    week: { percent, resetsAt: new Date(resetsAt) },
-    weekModels: [],
-    breakdown: [],
-    extra: null,
-    fetchedAt: NOW,
+describe("claudeMeters", () => {
+  test("Sitzung und Woche als Meter", () => {
+    const meters = claudeMeters(parseUsage(SAMPLE, "Pro", NOW))
+    expect(meters.map((m) => m.key)).toEqual(["session", "week"])
+    expect(meters.map((m) => m.label)).toEqual(["5 Std", "Woche"])
+    expect(meters[1].window.percent).toBe(12)
   })
+  test("Modell-Wochenlimits bekommen eigene Schlüssel", () => {
+    const s = parseUsage({ ...SAMPLE, seven_day_opus: { utilization: 40, resets_at: null } }, "Max", NOW)
+    expect(claudeMeters(s)[2]).toEqual({ key: "week-Opus", label: "Woche Opus", window: { percent: 40, resetsAt: null } })
+  })
+})
+
+// Echte Antwort von OpenCodes /api/experimental/usage/limits (data), Stand 2026-11-30
+const GO_SAMPLE = {
+  workspace: { id: "wrk_x", name: "Default", usageURL: "https://opencode.ai/console" },
+  go: {
+    rolling: { percent: 2, limited: false, resetsAt: 1796054965000 },
+    weekly: { percent: 20, limited: false, resetsAt: 1796601600000 },
+    monthly: { percent: 22, limited: false, resetsAt: 1797705687000 },
+  },
+  budgets: [],
+}
+
+describe("parseGoLimits", () => {
+  test("drei Fenster mit Reset-Zeiten", () => {
+    const meters = parseGoLimits(GO_SAMPLE)!
+    expect(meters.map((m) => [m.key, m.label, m.window.percent])).toEqual([
+      ["rolling", "5 Std", 2],
+      ["weekly", "Woche", 20],
+      ["monthly", "Monat", 22],
+    ])
+    expect(meters[0].window.resetsAt).toEqual(new Date(1796054965000))
+  })
+  test("ohne Go-Abo oder ohne Daten null", () => {
+    expect(parseGoLimits({ workspace: GO_SAMPLE.workspace, budgets: [] })).toBeNull()
+    expect(parseGoLimits(null)).toBeNull()
+  })
+})
+
+describe("summary", () => {
+  test("Prozente als Kurzform", () => {
+    expect(summary(parseGoLimits(GO_SAMPLE)!)).toBe("2 % · 20 % · 22 %")
+    expect(summary([])).toBe("")
+  })
+})
+
+describe("nextWarnings", () => {
+  const CLAUDE = { id: "claude", name: "Claude" }
+  const GO = { id: "go", name: "OpenCode Go" }
+  const week = (percent: number, resetsAt = "2026-12-05T02:00:00.000Z"): Meter[] => [
+    { key: "week", label: "Woche", window: { percent, resetsAt: new Date(resetsAt) } },
+  ]
 
   test("warnt einmal bei 80 und einmal bei 95, nach Reset erneut", () => {
-    let r = nextWarnings({}, snap(79))
+    let r = nextWarnings({}, CLAUDE, week(79))
     expect(r.messages).toEqual([])
-    r = nextWarnings(r.state, snap(81))
+    r = nextWarnings(r.state, CLAUDE, week(81))
     expect(r.messages).toEqual(["Claude Woche: 81 % verbraucht"])
-    r = nextWarnings(r.state, snap(85))
+    r = nextWarnings(r.state, CLAUDE, week(85))
     expect(r.messages).toEqual([])
-    r = nextWarnings(r.state, snap(96))
+    r = nextWarnings(r.state, CLAUDE, week(96))
     expect(r.messages).toHaveLength(1)
-    r = nextWarnings(r.state, snap(81, "2026-12-12T02:00:00.000Z"))
+    r = nextWarnings(r.state, CLAUDE, week(81, "2026-12-12T02:00:00.000Z"))
     expect(r.messages).toHaveLength(1)
   })
 
   test("Millisekunden-Schwankungen der Reset-Zeit lösen keine neue Warnung aus", () => {
-    let r = nextWarnings({}, snap(81, "2026-12-05T02:00:00.851Z"))
+    let r = nextWarnings({}, CLAUDE, week(81, "2026-12-05T02:00:00.851Z"))
     expect(r.messages).toHaveLength(1)
-    r = nextWarnings(r.state, snap(82, "2026-12-05T02:00:00.879Z"))
+    r = nextWarnings(r.state, CLAUDE, week(82, "2026-12-05T02:00:00.879Z"))
     expect(r.messages).toEqual([])
+  })
+
+  test("gleichnamige Fenster verschiedener Anbieter warnen getrennt", () => {
+    let r = nextWarnings({}, CLAUDE, week(81))
+    r = nextWarnings(r.state, GO, week(81))
+    expect(r.messages).toEqual(["OpenCode Go Woche: 81 % verbraucht"])
   })
 })

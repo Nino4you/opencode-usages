@@ -101,3 +101,53 @@ nextWarnings(state: WarnState, snap: Snapshot): { state: WarnState; messages: st
   Erwartet: Abschnitt „Claude Pro“ mit zwei Balken und Reset-Zeilen in der Leiste; `/usage` zeigt `usage-claude` in den Vorschlägen; Enter öffnet Dialog mit Aufteilung + Extra-Guthaben; `r` aktualisiert „Stand“; `esc` schließt. Log ohne Fehler: `grep -i claude-usage ~/.local/share/opencode/log/opencode.log`
 - [ ] **Step 4:** Wegwerf-Session löschen, tmux beenden
 - [ ] **Step 5:** `git add tui.tsx && git commit -m "feat: Leiste und /usage-claude"`
+
+---
+
+## Erweiterung „Usages“ (Spec: DESIGN.md › Erweiterung „Usages“)
+
+Zusätzliche Global Constraints: Go-Daten nur über OpenCodes Server (`client.experimental.usage.limits`), kein
+Schlüssel-Zugriff; Slot `sidebar.footer` (prepend) statt `sidebar.content`; Plugin-ID und Ordner `usages`.
+
+Review Focus (zusätzlich): Go ohne Abo (`data.go` fehlt / `data: null`) → „nicht verbunden“ statt Absturz;
+gleichnamige Fenster zweier Anbieter (beide „Woche“) dürfen sich bei Warnungen nicht gegenseitig stummschalten.
+
+### Task 3: Logik für mehrere Anbieter (`usage.ts`)
+
+**Interfaces – Produces:**
+```ts
+type Meter = { key: string; label: string; window: Window }   // key stabil (für Warnungen)
+claudeMeters(s: Snapshot): Meter[]        // session→{key:"session",label:"5 Std"}, week→{key:"week",label:"Woche"},
+                                          // weekModels→{key:`week-${label}`, label:`Woche ${label}`}
+parseGoLimits(json: unknown): Meter[] | null  // json = data von /usage/limits; go.rolling→"5 Std", weekly→"Woche",
+                                              // monthly→"Monat"; resetsAt (ms) → Date; ohne go → null
+summary(meters: Meter[]): string          // "2 % · 20 % · 22 %", leer → ""
+nextWarnings(state: WarnState, provider: { id: string; name: string }, meters: Meter[]): { state: WarnState; messages: string[] }
+                                          // Schlüssel `${provider.id}:${meter.key}`, Text `${name} ${label}: ${p} % verbraucht`
+```
+- [ ] **Step 1: Tests** – `claudeMeters(parseUsage(SAMPLE))` → keys `["session","week"]`, labels `["5 Std","Woche"]`;
+  `parseGoLimits` mit echter Antwort (rolling 2 / weekly 20 / monthly 22, `resetsAt: 1796054965000`) → 3 Meter,
+  `resetsAt` als `Date`; `parseGoLimits({workspace:{}, budgets:[]})` und `parseGoLimits(null)` → `null`;
+  `summary` → `"2 % · 20 % · 22 %"` bzw. `""`; `nextWarnings`-Tests auf neue Signatur (`{id:"claude",name:"Claude"}`,
+  Text bleibt `"Claude Woche: 81 % verbraucht"`), dazu: Go-Woche 81 nach Claude-Woche 81 → eigene Meldung
+  `"OpenCode Go Woche: 81 % verbraucht"`
+- [ ] **Step 2:** `bun test` → FAIL
+- [ ] **Step 3:** umsetzen
+- [ ] **Step 4:** `bun test` → PASS
+- [ ] **Step 5:** commit `feat: Logik für mehrere Anbieter`
+
+### Task 4: Plugin `usages` mit Anbieter-Untermenüs
+
+**Files:** Ordner `claude-usage` → `usages` umbenennen; `tui.tsx` (ID `usages`); `/root/.config/opencode/cli.json` (Pfad)
+
+**Interfaces – Consumes:** Task 1–3.
+
+- [ ] **Step 1: `tui.tsx` umbauen** – Speicher `data`: `{ claude: {snapshot,error,lastAttemptAt,blockedUntil}, go: {meters,fetchedAt,error,lastAttemptAt}, warn }`,
+  `view`: `{ usages:true, claude:true, go:false, agy:false }`; Go-Abfrage über `context.client.experimental.usage.limits({ location })`
+  mit `shouldFetch` (eigener `lastAttemptAt`); Slot `prepend: "sidebar.footer"` mit Kopf „Usages“ und drei Untermenüs
+  (Claude, OpenCode Go, Antigravity „nicht eingerichtet“); Befehle `/usages` (Übersicht), `/usage-claude`, `/usage-go`
+- [ ] **Step 2: Umbenennen + cli.json** – Pfad auf `/root/.config/opencode/tui-plugins/usages`
+- [ ] **Step 3: Sichtprüfung tmux** – Erwartet: „Usages“ unten über dem Pfad; Claude offen mit 2 Balken; Go eingeklappt
+  mit drei Prozentwerten; Antigravity „nicht eingerichtet“; `/usage-go` zeigt 3 Fenster mit Reset-Zeiten; `/usages` zeigt
+  alle Anbieter; Context/MCP-Abschnitte unverändert; Log ohne Fehler
+- [ ] **Step 4:** commit `feat: Usages mit Claude, OpenCode Go, Antigravity`
