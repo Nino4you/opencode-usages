@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test"
 import {
   apiValue,
   bucket,
+  bucketSize,
   claudeRows,
+  parseTranscriptLine,
+  shouldFetchPrices,
+  worthIt,
   shortDate,
   subscriptionCost,
   columns,
@@ -89,6 +93,12 @@ const TRANSCRIPT = [
 ].join("\n")
 
 describe("parseTranscript + claudeRows", () => {
+  test("einzelne Zeile", () => {
+    const lines = TRANSCRIPT.split("\n")
+    expect(parseTranscriptLine(lines[0])?.id).toBe("m1:r1")
+    expect(parseTranscriptLine(lines[3])).toBeNull() // user
+    expect(parseTranscriptLine(lines[4])).toBeNull() // kaputt
+  })
   test("nur Antworten mit Nutzung, ohne Müll", () => {
     expect(parseTranscript(TRANSCRIPT)).toHaveLength(3)
   })
@@ -176,9 +186,17 @@ describe("summarize", () => {
   })
   test("Summen, tatsächliche Kosten und Modelle ohne Preis", () => {
     expect(s.total.cost).toBeCloseTo(0.385, 6)
-    expect(s.total.unpriced).toBe(3) // sonnet (fehlt im Test-Katalog), gpt-6.1-sol (ohne Preis), glm-6
+    // verschiedene Modelle ohne Preis (nicht Zeilen): sonnet fehlt im Test-Katalog, gpt-6.1-sol ohne Preis, glm-6
+    expect(s.total.unpricedModels).toEqual(["claude-sonnet-5-5", "glm-6", "gpt-6.1-sol"])
     expect(s.groups[0].group).toBe("Claude") // größte Gruppe zuerst
     expect(s.claudeVia.map((v) => v.via).sort()).toEqual(["Claude Code", "OpenCode"])
+  })
+  test("Modelle ohne Preis sind als solche markiert, nicht als kostenlos", () => {
+    expect(s.models.find((m) => m.model === "gpt-6.1-sol")!.priced).toBe(false)
+    expect(s.models.find((m) => m.model === "claude-opus-5-5")!.priced).toBe(true)
+    expect(s.models.find((m) => m.model === "deepseek-v4.1-flash-free")!.priced).toBe(true)
+    expect(s.groups.find((g) => g.group === "OpenAI")!.unpricedModels).toBe(1)
+    expect(s.groups.find((g) => g.group === "OpenCode Go")!.unpricedModels).toBe(0)
   })
   test("leerer Zeitraum stürzt nicht ab", () => {
     const empty = summarize([], index, ["2026-11-30"])
@@ -279,5 +297,67 @@ describe("runs", () => {
   })
   test("ohne Lücke verschmelzen gleiche Gruppen", () => {
     expect(runs([2, 2, 2], 1, 0)).toEqual([{ text: "███", group: 2 }])
+  })
+})
+
+describe("worthIt", () => {
+  const subs = [
+    { name: "Claude Pro", group: "Claude" as const, monthlyUSD: 20 },
+    { name: "OpenCode Go", group: "OpenCode Go" as const, monthlyUSD: 10 },
+  ]
+  const groups = [
+    { group: "Claude" as const, apiValue: 150 },
+    { group: "OpenCode Go" as const, apiValue: 0.9 },
+    { group: "OpenAI" as const, apiValue: 12.63 },
+    { group: "Kostenlos" as const, apiValue: 0 },
+  ]
+  test("nur Anbieter mit Abo zählen gegen den Abo-Preis, der Rest steht getrennt", () => {
+    const paid = (30 * 30) / 30.44
+    const w = worthIt(groups, subs, 30)
+    expect(w.api).toBeCloseTo(150.9, 6)
+    expect(w.paid).toBeCloseTo(paid, 6)
+    expect(w.factor).toBeCloseTo(150.9 / paid, 6)
+    expect(w.saved).toBeCloseTo(150.9 - paid, 6)
+    expect(w.uncovered).toEqual([{ group: "OpenAI", apiValue: 12.63 }])
+  })
+  test("Tage kommen von den geladenen Daten, nicht vom gewählten Zeitraum", () => {
+    expect(worthIt(groups, subs, 7).paid).toBeCloseTo((30 * 7) / 30.44, 6)
+  })
+  test("ohne Abos kein Faktor", () => {
+    const w = worthIt([{ group: "Claude", apiValue: 5 }], [], 30)
+    expect(w.paid).toBe(0)
+    expect(w.factor).toBeNull()
+    expect(w.saved).toBeNull()
+  })
+  test("Abo ohne Preis zählt als 0 statt NaN", () => {
+    const w = worthIt(groups, [{ name: "X", group: "Claude" } as never], 30)
+    expect(Number.isNaN(w.paid)).toBe(false)
+  })
+})
+
+describe("shouldFetchPrices", () => {
+  const now = Date.parse("2026-11-30T12:00:00Z")
+  const ago = (h: number) => new Date(now - h * 3_600_000).toISOString()
+  test("nie geladen → laden", () => {
+    expect(shouldFetchPrices({ now, fetchedAt: null, failedAt: null, complete: false })).toBe(true)
+  })
+  test("frisch und vollständig → nicht laden", () => {
+    expect(shouldFetchPrices({ now, fetchedAt: ago(2), failedAt: null, complete: true })).toBe(false)
+  })
+  test("neues Modell → laden, älter als 1 Tag → laden", () => {
+    expect(shouldFetchPrices({ now, fetchedAt: ago(2), failedAt: null, complete: false })).toBe(true)
+    expect(shouldFetchPrices({ now, fetchedAt: ago(25), failedAt: null, complete: true })).toBe(true)
+  })
+  test("nach Fehlschlag eine Stunde Pause (offline nicht jedes Mal 30 s warten)", () => {
+    expect(shouldFetchPrices({ now, fetchedAt: ago(30), failedAt: ago(0.5), complete: false })).toBe(false)
+    expect(shouldFetchPrices({ now, fetchedAt: ago(30), failedAt: ago(1.5), complete: false })).toBe(true)
+  })
+})
+
+describe("bucketSize", () => {
+  test("wie viele Tage eine Säule zusammenfasst", () => {
+    expect(bucketSize(7, 30)).toBe(1)
+    expect(bucketSize(90, 30)).toBe(3)
+    expect(bucketSize(90, 40)).toBe(3)
   })
 })

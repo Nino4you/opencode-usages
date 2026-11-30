@@ -9,9 +9,9 @@ export type Row = { date: string; group: Group; via: Via; provider: string; mode
 export type ClaudeEntry = { id: string; timestamp: string; model: string; entrypoint: string; tokens: Tokens }
 export type Agg = { tokens: Tokens; all: number; apiValue: number; cost: number }
 export type Summary = {
-  total: Agg & { unpriced: number }
-  groups: (Agg & { group: Group })[]
-  models: (Agg & { group: Group; model: string; cacheShare: number })[]
+  total: Agg & { unpricedModels: string[] } // Modelle ohne Listenpreis (nicht im API-Gegenwert)
+  groups: (Agg & { group: Group; unpricedModels: number })[]
+  models: (Agg & { group: Group; model: string; cacheShare: number; priced: boolean })[]
   perDay: { date: string; byGroup: Record<Group, number> }[]
   claudeVia: (Agg & { via: Via })[]
 }
@@ -87,39 +87,42 @@ export function dayWindows(now: Date, days: number, tz: string): { date: string;
 
 // ---------- Claude-Code-Protokolle ----------
 
-export function parseTranscript(text: string): ClaudeEntry[] {
-  const entries: ClaudeEntry[] = []
-  for (const line of text.split("\n")) {
-    if (!line.includes('"usage"')) continue // schneller Vorfilter für große Dateien
-    let o: unknown
-    try {
-      o = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (!isObject(o) || o.type !== "assistant" || !isObject(o.message) || !isObject(o.message.usage)) continue
-    const u = o.message.usage
-    const creation = isObject(u.cache_creation) ? u.cache_creation : null
-    const tokens: Tokens = {
-      input: num(u.input_tokens),
-      output: num(u.output_tokens),
-      reasoning: 0, // Thinking steckt bei Anthropic bereits in output_tokens
-      cacheRead: num(u.cache_read_input_tokens),
-      cacheWrite5m: creation ? num(creation.ephemeral_5m_input_tokens) : num(u.cache_creation_input_tokens),
-      cacheWrite1h: creation ? num(creation.ephemeral_1h_input_tokens) : 0,
-    }
-    if (allTokens(tokens) === 0) continue
-    const msgId = typeof o.message.id === "string" ? o.message.id : ""
-    const reqId = typeof o.requestId === "string" ? o.requestId : ""
-    entries.push({
-      id: msgId || reqId ? `${msgId}:${reqId}` : String(o.uuid ?? entries.length),
-      timestamp: typeof o.timestamp === "string" ? o.timestamp : "",
-      model: typeof o.message.model === "string" ? o.message.model : "unbekannt",
-      entrypoint: typeof o.entrypoint === "string" ? o.entrypoint : "cli",
-      tokens,
-    })
+/** Eine Protokollzeile → Eintrag, oder null (keine Antwort, keine Nutzung, kaputt). */
+export function parseTranscriptLine(line: string): ClaudeEntry | null {
+  if (!line.includes('"usage"')) return null // schneller Vorfilter für große Dateien
+  let o: unknown
+  try {
+    o = JSON.parse(line)
+  } catch {
+    return null
   }
-  return entries
+  if (!isObject(o) || o.type !== "assistant" || !isObject(o.message) || !isObject(o.message.usage)) return null
+  const u = o.message.usage
+  const creation = isObject(u.cache_creation) ? u.cache_creation : null
+  const tokens: Tokens = {
+    input: num(u.input_tokens),
+    output: num(u.output_tokens),
+    reasoning: 0, // Thinking steckt bei Anthropic bereits in output_tokens
+    cacheRead: num(u.cache_read_input_tokens),
+    cacheWrite5m: creation ? num(creation.ephemeral_5m_input_tokens) : num(u.cache_creation_input_tokens),
+    cacheWrite1h: creation ? num(creation.ephemeral_1h_input_tokens) : 0,
+  }
+  if (allTokens(tokens) === 0) return null
+  const msgId = typeof o.message.id === "string" ? o.message.id : ""
+  const reqId = typeof o.requestId === "string" ? o.requestId : ""
+  const timestamp = typeof o.timestamp === "string" ? o.timestamp : ""
+  const model = typeof o.message.model === "string" ? o.message.model : "unbekannt"
+  return {
+    id: msgId || reqId ? `${msgId}:${reqId}` : String(o.uuid ?? `${timestamp}|${model}`),
+    timestamp,
+    model,
+    entrypoint: typeof o.entrypoint === "string" ? o.entrypoint : "cli",
+    tokens,
+  }
+}
+
+export function parseTranscript(text: string): ClaudeEntry[] {
+  return text.split("\n").flatMap((line) => parseTranscriptLine(line) ?? [])
 }
 
 export function claudeRows(entries: ClaudeEntry[], tz: string): Row[] {
@@ -228,23 +231,25 @@ function addTo(agg: Agg, row: Row, value: number) {
 const zeroGroups = () => Object.fromEntries(GROUPS.map((g) => [g, 0])) as Record<Group, number>
 
 export function summarize(rows: Row[], index: Record<string, Price>, dates: string[]): Summary {
-  const total = { ...emptyAgg(), unpriced: 0 }
+  const total = emptyAgg()
+  const unpriced = new Map<string, Group>() // Modell → Gruppe
   const groups = new Map<Group, Agg>()
-  const models = new Map<string, Agg & { group: Group; model: string }>()
+  const models = new Map<string, Agg & { group: Group; model: string; priced: boolean }>()
   const via = new Map<Via, Agg>()
   const perDay = dates.map((date) => ({ date, byGroup: zeroGroups() }))
   const dayIndex = new Map(dates.map((d, i) => [d, i]))
 
   for (const row of rows) {
     const price = priceFor(row, index)
-    if (!price) total.unpriced++
+    if (!price) unpriced.set(row.model, row.group)
     const value = price ? apiValue(row.tokens, price) : 0
     addTo(total, row, value)
     if (!groups.has(row.group)) groups.set(row.group, emptyAgg())
     addTo(groups.get(row.group)!, row, value)
     const mkey = `${row.group}|${row.model}`
-    if (!models.has(mkey)) models.set(mkey, { ...emptyAgg(), group: row.group, model: row.model })
+    if (!models.has(mkey)) models.set(mkey, { ...emptyAgg(), group: row.group, model: row.model, priced: true })
     addTo(models.get(mkey)!, row, value)
+    if (!price) models.get(mkey)!.priced = false
     if (row.group === "Claude") {
       if (!via.has(row.via)) via.set(row.via, emptyAgg())
       addTo(via.get(row.via)!, row, value)
@@ -254,9 +259,10 @@ export function summarize(rows: Row[], index: Record<string, Price>, dates: stri
   }
 
   const byAll = <T extends Agg>(a: T, b: T) => b.all - a.all
+  const unpricedIn = (g: Group) => [...unpriced.values()].filter((x) => x === g).length
   return {
-    total,
-    groups: [...groups].map(([group, agg]) => ({ ...agg, group })).sort(byAll),
+    total: { ...total, unpricedModels: [...unpriced.keys()].sort() },
+    groups: [...groups].map(([group, agg]) => ({ ...agg, group, unpricedModels: unpricedIn(group) })).sort(byAll),
     models: [...models.values()].map((m) => ({ ...m, cacheShare: m.all ? m.tokens.cacheRead / m.all : 0 })).sort(byAll),
     perDay,
     claudeVia: [...via].map(([v, agg]) => ({ ...agg, via: v })).sort(byAll),
@@ -320,14 +326,14 @@ const DAYS_PER_MONTH = 30.44
 
 /** Abo-Preise anteilig auf einen Zeitraum von `days` Tagen. */
 export function subscriptionCost(subs: Subscription[], days: number): { items: (Subscription & { usd: number })[]; total: number } {
-  const items = subs.map((s) => ({ ...s, usd: (s.monthlyUSD * days) / DAYS_PER_MONTH }))
+  const items = subs.map((s) => ({ ...s, usd: (num(s.monthlyUSD) * days) / DAYS_PER_MONTH }))
   return { items, total: items.reduce((a, i) => a + i.usd, 0) }
 }
 
 /** Fasst aufeinanderfolgende Tage zusammen, bis höchstens `maxColumns` Spalten übrig sind. */
 export function bucket(perDay: Summary["perDay"], maxColumns: number): Summary["perDay"] {
-  if (perDay.length <= maxColumns) return perDay
-  const size = Math.ceil(perDay.length / maxColumns)
+  const size = bucketSize(perDay.length, maxColumns)
+  if (size === 1) return perDay
   const out: Summary["perDay"] = []
   for (let i = 0; i < perDay.length; i += size) {
     const chunk = perDay.slice(i, i + size)
@@ -336,6 +342,40 @@ export function bucket(perDay: Summary["perDay"], maxColumns: number): Summary["
     out.push({ date: chunk[0].date, byGroup })
   }
   return out
+}
+
+/** Wie viele Tage eine Diagrammsäule zusammenfasst. */
+export function bucketSize(days: number, maxColumns: number): number {
+  return days <= maxColumns ? 1 : Math.ceil(days / Math.max(1, maxColumns))
+}
+
+/**
+ * Lohnt sich das Abo? Nur Anbieter mit hinterlegtem Abo zählen gegen dessen Preis; Nutzung bei Anbietern ohne Abo
+ * (z. B. OpenAI über eigenen Schlüssel/ChatGPT) steht getrennt. `days` = Tage der geladenen Daten.
+ */
+export function worthIt(
+  groups: { group: Group; apiValue: number }[],
+  subs: Subscription[],
+  days: number,
+): { api: number; paid: number; factor: number | null; saved: number | null; uncovered: { group: Group; apiValue: number }[] } {
+  const covered = new Set(subs.map((s) => s.group))
+  const api = groups.filter((g) => covered.has(g.group)).reduce((a, g) => a + g.apiValue, 0)
+  const paid = subscriptionCost(subs, days).total
+  return {
+    api,
+    paid,
+    factor: paid > 0 ? api / paid : null,
+    saved: paid > 0 ? api - paid : null,
+    uncovered: groups.filter((g) => !covered.has(g.group) && g.apiValue > 0).map((g) => ({ group: g.group, apiValue: g.apiValue })),
+  }
+}
+
+/** Preisliste (6,7 MB) nur laden, wenn nötig – und nach einem Fehlschlag eine Stunde Pause. */
+export function shouldFetchPrices(input: { now: number; fetchedAt: string | null; failedAt: string | null; complete: boolean }): boolean {
+  const hour = 3_600_000
+  if (input.failedAt && input.now - Date.parse(input.failedAt) < hour) return false
+  if (!input.fetchedAt || !input.complete) return true
+  return input.now - Date.parse(input.fetchedAt) >= 24 * hour
 }
 
 export function shortDate(date: string): string {
@@ -358,3 +398,7 @@ export function runs(cells: (number | null)[], barWidth: number, gap: number): {
   })
   return out
 }
+
+
+
+

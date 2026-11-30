@@ -1,13 +1,14 @@
 /** @jsxImportSource @opentui/solid */
 // Vollbild-Dashboard für /usages: Limits, Tokens pro Tag, Gesamtsummen, API-Gegenwert, Anbieter und Modelle.
 // Logik (getestet): ./stats.ts · Spec: DESIGN.md › Dashboard
-import { readdir, readFile, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { createEffect, createMemo, createSignal, ErrorBoundary, For, on, Show } from "solid-js"
+import { loadClaudeEntries } from "./transcripts"
 import { bar, formatClock, formatReset, type Meter } from "./usage"
 import {
   bucket,
+  bucketSize,
   claudeRows,
   columns,
   dayWindows,
@@ -15,13 +16,13 @@ import {
   formatUSD,
   GROUPS,
   openCodeRows,
-  parseTranscript,
   priceIndex,
   runs,
   shortDate,
+  shouldFetchPrices,
   subscriptionCost,
   summarize,
-  type ClaudeEntry,
+  worthIt,
   type Group,
   type Price,
   type Row,
@@ -44,40 +45,17 @@ export type DashboardDeps = {
   refreshLimits: () => void
 }
 
-// Protokolle werden je Datei nach Größe+Änderungszeit zwischengespeichert (über Plugin-Neuladen hinweg egal)
-const transcriptCache = new Map<string, { size: number; mtimeMs: number; entries: ClaudeEntry[] }>()
-
-async function loadClaudeEntries(): Promise<ClaudeEntry[]> {
-  const root = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects")
-  let files: string[] = []
-  try {
-    files = (await readdir(root, { recursive: true })).filter((f) => String(f).endsWith(".jsonl")).map(String)
-  } catch {
-    return []
-  }
-  const out: ClaudeEntry[] = []
-  for (const rel of files) {
-    const path = join(root, rel)
-    const st = await stat(path).catch(() => null)
-    if (!st) continue
-    const cached = transcriptCache.get(path)
-    if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
-      out.push(...cached.entries)
-      continue
-    }
-    const entries = parseTranscript(await readFile(path, "utf8").catch(() => ""))
-    transcriptCache.set(path, { size: st.size, mtimeMs: st.mtimeMs, entries })
-    out.push(...entries)
-    await new Promise((r) => setTimeout(r, 0)) // Oberfläche zwischen Dateien atmen lassen
-  }
-  return out
-}
-
 export function registerDashboard(context: any, deps: DashboardDeps): { open: () => void; dispose: () => void } {
   const { tz } = deps
   const [days, setDays] = context.storage.store("days", { initial: { cache: {} as Record<string, Row[]> } })
   const [prices, setPrices] = context.storage.store("prices", {
-    initial: { fetchedAt: null as string | null, providers: [] as string[], index: {} as Record<string, Price> },
+    initial: {
+      fetchedAt: null as string | null,
+      failedAt: null as string | null,
+      providers: [] as string[],
+      asked: [] as string[],
+      index: {} as Record<string, Price>,
+    },
   })
 
   async function loadOpenCode(windows: { date: string; from: number; to: number }[]): Promise<Row[]> {
@@ -98,23 +76,30 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
     return rows
   }
 
-  async function loadPrices(providers: Set<string>): Promise<Record<string, Price>> {
-    const age = prices.fetchedAt ? Date.now() - Date.parse(prices.fetchedAt) : Infinity
-    const known = new Set<string>(prices.providers)
-    const complete = [...providers].every((p) => known.has(p))
-    if (age < DAY && complete) return prices.index
+  async function loadPrices(rows: Row[]): Promise<Record<string, Price>> {
+    const providers = new Set(rows.map((r) => r.provider))
+    // Schlüssel wie in priceFor; ein neues Modell, das beim letzten Laden noch nicht gefragt war, löst Neuladen aus
+    const keys = new Set(rows.filter((r) => !r.model.endsWith("-free")).map((r) => `${r.provider}/${r.model}`))
+    const asked = new Set<string>(prices.asked)
+    const complete = [...providers].every((p) => prices.providers.includes(p)) && [...keys].every((k) => k in prices.index || asked.has(k))
+    if (!shouldFetchPrices({ now: Date.now(), fetchedAt: prices.fetchedAt, failedAt: prices.failedAt, complete })) return prices.index
     try {
-      const catalog = await (await fetch(MODELS_DEV, { signal: AbortSignal.timeout(30_000) })).json()
+      const res = await fetch(MODELS_DEV, { signal: AbortSignal.timeout(15_000) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const wanted = new Set([...providers, "anthropic"])
-      const index = Object.fromEntries(Object.entries(priceIndex(catalog)).filter(([k]) => wanted.has(k.split("/")[0])))
+      const index = Object.fromEntries(Object.entries(priceIndex(await res.json())).filter(([k]) => wanted.has(k.split("/")[0])))
+      if (!Object.keys(index).length) throw new Error("Preisliste leer oder unbekanntes Format")
       await setPrices((d: any) => {
         d.fetchedAt = new Date().toISOString()
+        d.failedAt = null
         d.providers = [...wanted]
+        d.asked = [...keys]
         d.index = index
       })
       return index
     } catch (err) {
       console.error("usages: Preisliste nicht geladen", err)
+      await setPrices((d: any) => void (d.failedAt = new Date().toISOString()))
       return prices.index // alte Preise sind besser als keine
     }
   }
@@ -143,9 +128,14 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
         const windows = dayWindows(new Date(), n, tz)
         const dates = windows.map((w) => w.date)
         const inRange = new Set(dates)
-        const [entries, ocRows] = await Promise.all([loadClaudeEntries(), loadOpenCode(windows)])
+        const projects = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects")
+        const maxRange = Math.max(...RANGES) + 2 // ältere Protokolldateien können nichts im Zeitraum enthalten
+        const [entries, ocRows] = await Promise.all([
+          loadClaudeEntries(projects, Date.now() - maxRange * DAY),
+          loadOpenCode(windows),
+        ])
         const rows = [...claudeRows(entries, tz).filter((r) => inRange.has(r.date)), ...ocRows]
-        const index = await loadPrices(new Set(rows.map((r) => r.provider)))
+        const index = await loadPrices(rows)
         if (gen === generation) setData({ rows, prices: index, dates, loadedAt: new Date() })
       } catch (err) {
         console.error("usages: Dashboard-Daten nicht geladen", err)
@@ -222,20 +212,22 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
 
     // Blickfang: lohnt sich das Abo?
     const Worth = () => {
-      const subs = () => subscriptionCost(deps.subscriptions, range())
+      // Tage aus den geladenen Daten, nicht aus dem gewählten Zeitraum – sonst passt beim Umschalten nichts zusammen
+      const days = () => data()?.dates.length ?? range()
+      const subs = () => subscriptionCost(deps.subscriptions, days())
       const barWidth = () => Math.max(10, inner() - 16 - 11)
       return (
         <Show when={summary()}>
           {(s) => {
-            const api = () => s().total.apiValue
-            const paid = () => subs().total
+            const w = () => worthIt(s().groups, deps.subscriptions, days())
+            const api = () => w().api
+            const paid = () => w().paid
             const top = () => Math.max(api(), paid(), 0.0001)
-            const factor = () => (paid() > 0 ? api() / paid() : 0)
             const verdict = () => {
-              if (paid() <= 0) return `${formatUSD(api())} Nutzung zu API-Listenpreisen`
-              if (api() >= paid())
-                return `${factor().toFixed(1).replace(".", ",")}× so viel genutzt wie bezahlt – ${formatUSD(api() - paid())} gespart`
-              return `Weniger genutzt als bezahlt – ${formatUSD(paid() - api())} nicht ausgeschöpft`
+              const { factor, saved } = w()
+              if (factor === null || saved === null) return `${formatUSD(api())} Nutzung zu API-Listenpreisen`
+              if (saved >= 0) return `${factor.toFixed(1).replace(".", ",")}× so viel genutzt wie bezahlt – ${formatUSD(saved)} gespart`
+              return `Weniger genutzt als bezahlt – ${formatUSD(-saved)} nicht ausgeschöpft`
             }
             return (
               <Card title="Lohnt sich dein Abo?">
@@ -263,10 +255,17 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
                 <text fg={muted}>
                   {subs()
                     .items.map((i) => `${i.name} ${formatUSD(i.usd)}`)
-                    .join("   ") + `   (anteilig für ${range()} Tage)`}
+                    .join("   ") + `   (anteilig für ${days()} Tage)`}
                 </text>
-                <Show when={s().total.unpriced > 0}>
-                  <text fg={muted}>{`${s().total.unpriced} Einträge ohne Listenpreis sind nicht eingerechnet.`}</text>
+                <Show when={w().uncovered.length}>
+                  <text fg={muted}>
+                    {`Dazu ${w()
+                      .uncovered.map((u) => `${u.group} ${formatUSD(u.apiValue)}`)
+                      .join(", ")} bei Anbietern ohne hinterlegtes Abo (nicht verglichen).`}
+                  </text>
+                </Show>
+                <Show when={s().total.unpricedModels.length}>
+                  <text fg={muted}>{`Ohne Listenpreis, daher nicht eingerechnet: ${s().total.unpricedModels.join(", ")}`}</text>
                 </Show>
               </Card>
             )
@@ -328,6 +327,7 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
     const Chart = () => {
       const chartWidth = () => Math.max(20, inner() - AXIS - 2)
       const cols = createMemo(() => (summary() ? bucket(summary()!.perDay, chartWidth()) : []))
+      const dayGroup = () => bucketSize(summary()?.perDay.length ?? 0, chartWidth())
       const totals = () => cols().map((c) => GROUPS.reduce((a, g) => a + c.byGroup[g], 0))
       const max = () => Math.max(0, ...totals())
       const layout = () => {
@@ -356,7 +356,7 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
       }
       const used = () => GROUPS.filter((g) => summary()?.groups.some((x) => x.group === g))
       return (
-        <Card title="Tokens pro Tag">
+        <Card title={dayGroup() > 1 ? `Tokens je ${dayGroup()} Tage` : "Tokens pro Tag"}>
           <Show
             when={max() > 0}
             fallback={<text fg={muted}>{busy() ? "Lädt …" : "Keine Nutzung in diesem Zeitraum."}</text>}
@@ -437,7 +437,7 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
                   <span style={{ fg: groupColor[g.group] as never }}>■ </span>
                   <span style={{ fg: base }}>{g.group.padEnd(20)}</span>
                   <span style={{ fg: base }}>{formatTokens(g.all).padStart(8)}</span>
-                  <span style={{ fg: muted }}>{`  ${formatUSD(g.apiValue).padStart(9)}`}</span>
+                  <span style={{ fg: muted }}>{`  ${(formatUSD(g.apiValue) + (g.unpricedModels ? "*" : " ")).padStart(10)}`}</span>
                 </text>
                 <HBar percent={(g.all / (summary()?.total.all || 1)) * 100} width={10} fg={groupColor[g.group]} />
                 <text fg={muted} wrapMode="none">{pct((g.all / (summary()?.total.all || 1)) * 100)}</text>
@@ -466,7 +466,7 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
               <span style={{ fg: groupColor[m.group] as never }}>■ </span>
               <span style={{ fg: base }}>{m.model.slice(0, 25).padEnd(26)}</span>
               <span style={{ fg: base }}>{formatTokens(m.all).padStart(8)}</span>
-              <span style={{ fg: muted }}>{`  ${`${Math.round(m.cacheShare * 100)} %`.padStart(5)}  ${formatUSD(m.apiValue).padStart(9)}`}</span>
+              <span style={{ fg: muted }}>{`  ${`${Math.round(m.cacheShare * 100)} %`.padStart(5)}  ${(m.priced ? formatUSD(m.apiValue) : "–").padStart(9)}`}</span>
             </text>
           )}
         </For>
