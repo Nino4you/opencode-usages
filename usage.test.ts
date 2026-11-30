@@ -1,0 +1,233 @@
+import { describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import {
+  bar,
+  fetchUsage,
+  formatAge,
+  formatMoney,
+  formatReset,
+  level,
+  loadCredentials,
+  nextWarnings,
+  parseUsage,
+  type Creds,
+  type Snapshot,
+} from "./usage"
+
+const TZ = "Europe/Berlin"
+const NOW = new Date("2026-11-30T12:44:00Z")
+
+// Gekürzte echte Antwort von /api/oauth/usage (Stand 2026-11-30)
+const SAMPLE = {
+  five_hour: { utilization: 2.0, resets_at: "2026-11-30T17:40:00.851953+00:00" },
+  seven_day: { utilization: 12.0, resets_at: "2026-12-05T02:00:00.851980+00:00" },
+  seven_day_opus: null,
+  seven_day_sonnet: null,
+  extra_usage: {
+    is_enabled: false,
+    monthly_limit: 2000,
+    used_credits: 0.0,
+    utilization: 0.0,
+    currency: "EUR",
+    decimal_places: 2,
+  },
+  seven_day_breakdown: {
+    rows: [
+      { key: "claude_code", display_name: "Claude Code", percent: 69, percent_of_limit: 8 },
+      { key: "chat", display_name: "Chats", percent: 0, percent_of_limit: 0 },
+      { key: "cowork", display_name: "Cowork", percent: 31, percent_of_limit: 4 },
+    ],
+  },
+}
+
+describe("level", () => {
+  test("Schwellen 50 und 80", () => {
+    expect(level(0)).toBe("ok")
+    expect(level(49.9)).toBe("ok")
+    expect(level(50)).toBe("warn")
+    expect(level(79)).toBe("warn")
+    expect(level(80)).toBe("high")
+    expect(level(130)).toBe("high")
+  })
+})
+
+describe("bar", () => {
+  test("2 % auf 20 Zellen ergibt einen 3/8-Block", () => {
+    const b = bar(2, 20)
+    expect(b.fill).toBe("▍")
+    expect(b.track).toBe("─".repeat(19))
+    expect(b.fill.length + b.track.length).toBe(20)
+  })
+  test("0 % ist leer, 100 % ist voll", () => {
+    expect(bar(0, 20).fill).toBe("")
+    expect(bar(0, 20).track).toBe("─".repeat(20))
+    expect(bar(100, 20).fill).toBe("█".repeat(20))
+    expect(bar(100, 20).track).toBe("")
+  })
+  test("über 100 % wird wie 100 % gezeichnet", () => {
+    expect(bar(130, 20)).toEqual(bar(100, 20))
+  })
+  test("12 % auf 20 Zellen", () => {
+    expect(bar(12, 20).fill).toBe("██▍")
+    expect(bar(12, 20).track.length).toBe(17)
+  })
+})
+
+describe("formatReset", () => {
+  test("heute, kurz und lang", () => {
+    const at = new Date("2026-11-30T17:40:00Z")
+    expect(formatReset(at, NOW, TZ, "short")).toBe("18:40 · in 4 h 56")
+    expect(formatReset(at, NOW, TZ, "long")).toBe("heute 18:40 · in 4 h 56 min")
+  })
+  test("in mehreren Tagen mit Wochentag", () => {
+    const at = new Date("2026-12-05T02:00:00Z")
+    expect(formatReset(at, NOW, TZ, "short")).toBe("Sa 03:00 · in 4 T")
+    expect(formatReset(at, NOW, TZ, "long")).toBe("Sa 5.12. 03:00 · in 4 T 13 h")
+  })
+  test("morgen", () => {
+    expect(formatReset(new Date("2026-12-01T05:00:00Z"), NOW, TZ, "long")).toBe("morgen 06:00 · in 16 h 16 min")
+  })
+  test("unter einer Stunde", () => {
+    expect(formatReset(new Date("2026-11-30T12:50:00Z"), NOW, TZ, "short")).toBe("13:50 · in 6 min")
+  })
+})
+
+describe("formatAge", () => {
+  test("Sekunden, Minuten, Stunden", () => {
+    expect(formatAge(new Date(NOW.getTime() - 20_000), NOW)).toBe("gerade eben")
+    expect(formatAge(new Date(NOW.getTime() - 90_000), NOW)).toBe("vor 1 min")
+    expect(formatAge(new Date(NOW.getTime() - (2 * 60 + 5) * 60_000), NOW)).toBe("vor 2 h")
+  })
+})
+
+describe("formatMoney", () => {
+  test("Euro mit Komma und normalem Leerzeichen", () => {
+    expect(formatMoney(0, "EUR", 2)).toBe("0,00 €")
+    expect(formatMoney(2000, "EUR", 2)).toBe("20,00 €")
+  })
+})
+
+describe("parseUsage", () => {
+  test("echte Antwort", () => {
+    const s = parseUsage(SAMPLE, "Pro", NOW)
+    expect(s.plan).toBe("Pro")
+    expect(s.session?.percent).toBe(2)
+    expect(s.session?.resetsAt?.toISOString()).toBe("2026-11-30T17:40:00.851Z")
+    expect(s.week?.percent).toBe(12)
+    expect(s.weekModels).toEqual([])
+    expect(s.breakdown[0]).toEqual({ label: "Claude Code", percent: 69 })
+    expect(s.extra).toEqual({ enabled: false, used: "0,00 €", limit: "20,00 €" })
+    expect(s.fetchedAt).toEqual(NOW)
+  })
+  test("fehlendes Fenster", () => {
+    expect(parseUsage({ ...SAMPLE, five_hour: null }, "Pro", NOW).session).toBeNull()
+  })
+  test("Fenster ohne Reset-Zeit", () => {
+    const s = parseUsage({ ...SAMPLE, seven_day: { utilization: 5, resets_at: null } }, "Pro", NOW)
+    expect(s.week).toEqual({ percent: 5, resetsAt: null })
+  })
+  test("Modell-Wochenlimits nur wenn vorhanden", () => {
+    const s = parseUsage({ ...SAMPLE, seven_day_opus: { utilization: 40, resets_at: null } }, "Max", NOW)
+    expect(s.weekModels).toEqual([{ label: "Opus", window: { percent: 40, resetsAt: null } }])
+  })
+  test("leeres Objekt wirft nicht", () => {
+    const s = parseUsage({}, "Pro", NOW)
+    expect(s.session).toBeNull()
+    expect(s.week).toBeNull()
+    expect(s.breakdown).toEqual([])
+    expect(s.extra).toBeNull()
+  })
+})
+
+describe("loadCredentials", () => {
+  test("fehlende Datei ergibt null", () => {
+    expect(loadCredentials("/nonexistent/.credentials.json")).toBeNull()
+  })
+  test("liest Token, Ablauf und Abo", () => {
+    const dir = mkdtempSync(join(tmpdir(), "claude-usage-"))
+    try {
+      const file = join(dir, ".credentials.json")
+      writeFileSync(file, JSON.stringify({ claudeAiOauth: { accessToken: "tok", expiresAt: 123, subscriptionType: "pro" } }))
+      expect(loadCredentials(file)).toEqual({ token: "tok", expiresAt: 123, plan: "Pro" })
+      writeFileSync(file, JSON.stringify({ claudeAiOauth: { accessToken: "tok", expiresAt: 123, subscriptionType: "max" } }))
+      expect(loadCredentials(file)?.plan).toBe("Max")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("fetchUsage", () => {
+  const creds: Creds = { token: "tok", expiresAt: NOW.getTime() + 3_600_000, plan: "Pro" }
+  const respond = (status: number, body: unknown = {}) =>
+    (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
+
+  test("abgelaufener Token wird nicht verschickt", async () => {
+    let called = false
+    const fake = (async () => {
+      called = true
+      return new Response("{}")
+    }) as unknown as typeof fetch
+    const r = await fetchUsage({ ...creds, expiresAt: NOW.getTime() - 1 }, NOW, fake)
+    expect(r).toEqual({ ok: false, reason: "expired" })
+    expect(called).toBe(false)
+  })
+  test("401 heißt abgelaufen", async () => {
+    expect(await fetchUsage(creds, NOW, respond(401))).toMatchObject({ ok: false, reason: "expired" })
+  })
+  test("500 ist ein HTTP-Fehler", async () => {
+    expect(await fetchUsage(creds, NOW, respond(500))).toMatchObject({ ok: false, reason: "http" })
+  })
+  test("Netzwerkfehler", async () => {
+    const boom = (async () => {
+      throw new Error("offline")
+    }) as unknown as typeof fetch
+    expect(await fetchUsage(creds, NOW, boom)).toMatchObject({ ok: false, reason: "network" })
+  })
+  test("Erfolg mit den richtigen Headern", async () => {
+    let headers: Headers | undefined
+    const fake = (async (_url: string, init?: RequestInit) => {
+      headers = new Headers(init?.headers)
+      return new Response(JSON.stringify(SAMPLE), { status: 200 })
+    }) as unknown as typeof fetch
+    const r = await fetchUsage(creds, NOW, fake)
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.snapshot.week?.percent).toBe(12)
+    expect(headers?.get("anthropic-beta")).toBe("oauth-2025-04-20")
+    expect(headers?.get("authorization")).toBe("Bearer tok")
+  })
+})
+
+describe("nextWarnings", () => {
+  const snap = (percent: number, resetsAt = "2026-12-05T02:00:00.000Z"): Snapshot => ({
+    plan: "Pro",
+    session: null,
+    week: { percent, resetsAt: new Date(resetsAt) },
+    weekModels: [],
+    breakdown: [],
+    extra: null,
+    fetchedAt: NOW,
+  })
+
+  test("warnt einmal bei 80 und einmal bei 95, nach Reset erneut", () => {
+    let r = nextWarnings({}, snap(79))
+    expect(r.messages).toEqual([])
+    r = nextWarnings(r.state, snap(81))
+    expect(r.messages).toEqual(["Claude Woche: 81 % verbraucht"])
+    r = nextWarnings(r.state, snap(85))
+    expect(r.messages).toEqual([])
+    r = nextWarnings(r.state, snap(96))
+    expect(r.messages).toHaveLength(1)
+    r = nextWarnings(r.state, snap(81, "2026-12-12T02:00:00.000Z"))
+    expect(r.messages).toHaveLength(1)
+  })
+
+  test("Millisekunden-Schwankungen der Reset-Zeit lösen keine neue Warnung aus", () => {
+    let r = nextWarnings({}, snap(81, "2026-12-05T02:00:00.851Z"))
+    expect(r.messages).toHaveLength(1)
+    r = nextWarnings(r.state, snap(82, "2026-12-05T02:00:00.879Z"))
+    expect(r.messages).toEqual([])
+  })
+})
