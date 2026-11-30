@@ -82,3 +82,7 @@ bun test
 
 Die Logik liegt in `usage.ts` (Limits) und `stats.ts` (Verbrauch, Preise, Diagramm), die Oberfläche in `tui.tsx`
 (Leiste, Detailfenster) und `dashboard.tsx` (Dashboard). Design-Entscheidungen stehen in `DESIGN.md`.
+
+## Lizenz
+
+[MIT](LICENSE)
