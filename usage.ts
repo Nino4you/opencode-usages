@@ -18,13 +18,17 @@ export type Snapshot = {
 export type Creds = { token: string; expiresAt: number; plan: string }
 export type FetchResult =
   | { ok: true; snapshot: Snapshot }
-  | { ok: false; reason: "no-login" | "expired" | "network" | "http"; detail?: string }
+  | { ok: false; reason: "no-login" | "expired" | "network" | "http" | "rate-limit"; detail?: string; retryAfterMs?: number }
 export type WarnState = Record<string, { resetsAt: string | null; notified: number }>
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 const PARTIAL = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+const LABELS: Record<string, string> = { Other: "Andere" }
 const WEEKDAYS: Record<string, string> = { Sun: "So", Mon: "Mo", Tue: "Di", Wed: "Mi", Thu: "Do", Fri: "Fr", Sat: "Sa" }
 const MINUTE = 60_000
+const DEFAULT_BACKOFF = 5 * MINUTE
+const MANUAL_GAP = 30_000
+const AUTO_GAP = 2 * MINUTE
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
@@ -93,6 +97,10 @@ export function formatReset(at: Date, now: Date, tz: string, style: "short" | "l
   return `${when} · ${relative(at.getTime() - now.getTime(), style)}`
 }
 
+export function formatClock(at: Date, tz: string): string {
+  return zoned(at, tz).time
+}
+
 export function formatAge(at: Date, now: Date): string {
   const ms = now.getTime() - at.getTime()
   if (ms < MINUTE) return "gerade eben"
@@ -144,7 +152,8 @@ export function parseUsage(json: unknown, plan: string, now: Date): Snapshot {
   const rows = isObject(j.seven_day_breakdown) && Array.isArray(j.seven_day_breakdown.rows) ? j.seven_day_breakdown.rows : []
   const breakdown = rows
     .filter((r): r is Record<string, unknown> => isObject(r) && typeof r.display_name === "string" && typeof r.percent === "number")
-    .map((r) => ({ label: r.display_name as string, percent: r.percent as number }))
+    .map((r) => ({ label: LABELS[r.display_name as string] ?? (r.display_name as string), percent: r.percent as number }))
+    .sort((a, b) => b.percent - a.percent) // stabil: Gleichstand behält die API-Reihenfolge
 
   let extra: Snapshot["extra"] = null
   const e = j.extra_usage
@@ -165,6 +174,31 @@ export function parseUsage(json: unknown, plan: string, now: Date): Snapshot {
     breakdown,
     extra,
     fetchedAt: now,
+  }
+}
+
+function reviveWindow(v: unknown): Window | null {
+  if (!isObject(v) || typeof v.percent !== "number") return null
+  return { percent: v.percent, resetsAt: parseDate(v.resetsAt) }
+}
+
+/** Gegenstück zu JSON.stringify(snapshot): macht aus gespeicherten ISO-Strings wieder Datumswerte. */
+export function reviveSnapshot(json: unknown): Snapshot | null {
+  if (!isObject(json) || typeof json.plan !== "string") return null
+  const fetchedAt = parseDate(json.fetchedAt)
+  if (!fetchedAt) return null
+  const models = Array.isArray(json.weekModels) ? json.weekModels : []
+  return {
+    plan: json.plan,
+    session: reviveWindow(json.session),
+    week: reviveWindow(json.week),
+    weekModels: models.flatMap((m) => {
+      const window = isObject(m) && typeof m.label === "string" ? reviveWindow(m.window) : null
+      return window ? [{ label: (m as { label: string }).label, window }] : []
+    }),
+    breakdown: Array.isArray(json.breakdown) ? (json.breakdown as Snapshot["breakdown"]) : [],
+    extra: isObject(json.extra) ? (json.extra as Snapshot["extra"]) : null,
+    fetchedAt,
   }
 }
 
@@ -204,12 +238,28 @@ export async function fetchUsage(creds: Creds, now: Date, fetchFn: typeof fetch 
     return { ok: false, reason: "network", detail: err instanceof Error ? err.message : String(err) }
   }
   if (res.status === 401) return { ok: false, reason: "expired", detail: "HTTP 401" }
+  if (res.status === 429) {
+    const seconds = Number(res.headers.get("retry-after"))
+    const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : DEFAULT_BACKOFF
+    return { ok: false, reason: "rate-limit", detail: "HTTP 429", retryAfterMs }
+  }
   if (!res.ok) return { ok: false, reason: "http", detail: `HTTP ${res.status}` }
   try {
     return { ok: true, snapshot: parseUsage(await res.json(), creds.plan, now) }
   } catch {
     return { ok: false, reason: "http", detail: "ungültige Antwort" }
   }
+}
+
+/**
+ * Darf jetzt abgefragt werden? Der Endpunkt ist rate-limitiert (HTTP 429 + Retry-After), und mehrere
+ * OpenCode-Fenster teilen sich lastAttemptAt/blockedUntil über den gemeinsamen Plugin-Speicher.
+ */
+export function shouldFetch(input: { now: Date; force: boolean; lastAttemptAt: Date | null; blockedUntil: Date | null }): boolean {
+  const { now, force, lastAttemptAt, blockedUntil } = input
+  if (blockedUntil && now.getTime() < blockedUntil.getTime()) return false
+  if (!lastAttemptAt) return true
+  return now.getTime() - lastAttemptAt.getTime() >= (force ? MANUAL_GAP : AUTO_GAP)
 }
 
 /** Reset-Zeit auf die Minute gerundet – die API liefert schwankende Sekundenbruchteile. */
@@ -240,3 +290,4 @@ export function nextWarnings(state: WarnState, snap: Snapshot): { state: WarnSta
   }
   return { state: next, messages }
 }
+

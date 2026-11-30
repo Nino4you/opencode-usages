@@ -6,6 +6,9 @@ import {
   bar,
   fetchUsage,
   formatAge,
+  formatClock,
+  reviveSnapshot,
+  shouldFetch,
   formatMoney,
   formatReset,
   level,
@@ -102,6 +105,23 @@ describe("formatAge", () => {
   })
 })
 
+describe("formatClock", () => {
+  test("Uhrzeit in der Zeitzone", () => {
+    expect(formatClock(NOW, TZ)).toBe("13:44")
+  })
+})
+
+describe("reviveSnapshot", () => {
+  test("JSON-Rundreise ergibt wieder denselben Stand", () => {
+    const s = parseUsage({ ...SAMPLE, seven_day_opus: { utilization: 40, resets_at: "2026-12-05T02:00:00Z" } }, "Pro", NOW)
+    expect(reviveSnapshot(JSON.parse(JSON.stringify(s)))).toEqual(s)
+  })
+  test("Müll ergibt null", () => {
+    expect(reviveSnapshot(null)).toBeNull()
+    expect(reviveSnapshot({ plan: 1 })).toBeNull()
+  })
+})
+
 describe("formatMoney", () => {
   test("Euro mit Komma und normalem Leerzeichen", () => {
     expect(formatMoney(0, "EUR", 2)).toBe("0,00 €")
@@ -120,6 +140,16 @@ describe("parseUsage", () => {
     expect(s.breakdown[0]).toEqual({ label: "Claude Code", percent: 69 })
     expect(s.extra).toEqual({ enabled: false, used: "0,00 €", limit: "20,00 €" })
     expect(s.fetchedAt).toEqual(NOW)
+  })
+  test("Aufteilung nach Anteil sortiert, Other heißt Andere", () => {
+    const rows = [
+      { display_name: "Claude Code", percent: 69 },
+      { display_name: "Chats", percent: 0 },
+      { display_name: "Cowork", percent: 31 },
+      { display_name: "Other", percent: 0 },
+    ]
+    const s = parseUsage({ seven_day_breakdown: { rows } }, "Pro", NOW)
+    expect(s.breakdown.map((r) => r.label)).toEqual(["Claude Code", "Cowork", "Chats", "Andere"])
   })
   test("fehlendes Fenster", () => {
     expect(parseUsage({ ...SAMPLE, five_hour: null }, "Pro", NOW).session).toBeNull()
@@ -180,6 +210,19 @@ describe("fetchUsage", () => {
   test("500 ist ein HTTP-Fehler", async () => {
     expect(await fetchUsage(creds, NOW, respond(500))).toMatchObject({ ok: false, reason: "http" })
   })
+  test("429 liefert die Wartezeit aus Retry-After", async () => {
+    const limited = (async () =>
+      new Response("{}", { status: 429, headers: { "Retry-After": "260" } })) as unknown as typeof fetch
+    expect(await fetchUsage(creds, NOW, limited)).toEqual({
+      ok: false,
+      reason: "rate-limit",
+      detail: "HTTP 429",
+      retryAfterMs: 260_000,
+    })
+  })
+  test("429 ohne Retry-After wartet 5 Minuten", async () => {
+    expect(await fetchUsage(creds, NOW, respond(429))).toMatchObject({ reason: "rate-limit", retryAfterMs: 300_000 })
+  })
   test("Netzwerkfehler", async () => {
     const boom = (async () => {
       throw new Error("offline")
@@ -197,6 +240,26 @@ describe("fetchUsage", () => {
     if (r.ok) expect(r.snapshot.week?.percent).toBe(12)
     expect(headers?.get("anthropic-beta")).toBe("oauth-2025-04-20")
     expect(headers?.get("authorization")).toBe("Bearer tok")
+  })
+})
+
+describe("shouldFetch", () => {
+  const ago = (ms: number) => new Date(NOW.getTime() - ms)
+  test("ohne bisherigen Versuch wird abgefragt", () => {
+    expect(shouldFetch({ now: NOW, force: false, lastAttemptAt: null, blockedUntil: null })).toBe(true)
+  })
+  test("eine Sperre gilt auch für manuelles Neuladen", () => {
+    const blockedUntil = new Date(NOW.getTime() + 60_000)
+    expect(shouldFetch({ now: NOW, force: true, lastAttemptAt: null, blockedUntil })).toBe(false)
+    expect(shouldFetch({ now: NOW, force: true, lastAttemptAt: null, blockedUntil: ago(1) })).toBe(true)
+  })
+  test("manuell höchstens alle 30 Sekunden", () => {
+    expect(shouldFetch({ now: NOW, force: true, lastAttemptAt: ago(20_000), blockedUntil: null })).toBe(false)
+    expect(shouldFetch({ now: NOW, force: true, lastAttemptAt: ago(40_000), blockedUntil: null })).toBe(true)
+  })
+  test("automatisch höchstens alle 2 Minuten", () => {
+    expect(shouldFetch({ now: NOW, force: false, lastAttemptAt: ago(90_000), blockedUntil: null })).toBe(false)
+    expect(shouldFetch({ now: NOW, force: false, lastAttemptAt: ago(150_000), blockedUntil: null })).toBe(true)
   })
 })
 
