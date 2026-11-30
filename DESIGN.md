@@ -1,0 +1,83 @@
+# Claude-Nutzung in OpenCode – Design
+
+Stand: 2026-11-30 · Größe: kleine Änderung (ein lokales TUI-Plugin)
+
+## Ziel
+Jederzeit sehen, wie viel vom Claude-Abo-Limit (5-Stunden-Fenster und Woche) verbraucht ist – dauerhaft
+in der rechten Leiste von OpenCode und ausführlich per `/usage-claude`. Ohne OpenCode zu verlassen und
+ohne dafür selbst Modell-Limit zu verbrauchen.
+
+- **Nicht-Ziele:** keine Token-/Kostenrechnung pro Session (zeigt OpenCode schon unter „Context“),
+  keine Einstellungen ändern (z. B. Extra-Guthaben).
+- **Anti-Ziele:** den Claude-Login nie erneuern oder verändern (würde Claude Code ausloggen);
+  den Token nie anzeigen oder loggen; keine Anfragen ans Modell.
+
+## Ansätze
+| Ansatz | Bewertung |
+|---|---|
+| **TUI-Plugin (gewählt)** | Slot `sidebar.content` + Slash-Befehl, läuft lokal im Terminal, kein Modell beteiligt |
+| Markdown-Command mit Shell-Block | läuft übers Modell → kostet selbst Limit, keine Leiste → verworfen |
+| Server-Plugin + RPC + TUI | unnötig, TUI und Claude-Login liegen auf demselben Gerät → verworfen |
+
+## Datenquelle
+`GET https://api.anthropic.com/api/oauth/usage` mit `Authorization: Bearer <accessToken>` und
+`anthropic-beta: oauth-2025-04-20` – derselbe Endpunkt wie `/usage` in Claude Code.
+Token und Abo-Typ (`subscriptionType`) aus `~/.claude/.credentials.json`, bei jeder Abfrage frisch gelesen.
+Genutzte Felder: `five_hour`, `seven_day`, `seven_day_opus`/`seven_day_sonnet` (nur wenn vorhanden),
+`seven_day_breakdown.rows`, `extra_usage`.
+Token abgelaufen (`expiresAt`) oder HTTP 401 → Hinweis „Login abgelaufen – kurz `claude` starten“, kein eigener Refresh.
+
+## Aktualisierung
+- beim Start und alle 5 Minuten
+- nach jeder fertigen Antwort, höchstens 1× pro Minute
+- beim Öffnen von `/usage-claude` und mit `r` im Fenster
+- bei Fehlern bleiben die letzten Werte stehen; die Altersangabe zeigt, wie frisch sie sind
+
+## Leiste (`sidebar.content`, nach Context/MCP)
+```
+▼ Claude Pro                   vor 1 min
+  5 Std  ▍──────────────────────    2 %
+         Reset 18:40 · in 4 h 56
+  Woche  ██▋────────────────────   12 %
+         Reset Sa 03:00 · in 4 T
+```
+- Überschrift fett wie „Context“/„MCP“, Zusatzinfos gedämpft
+- Balken mit Achtel-Auflösung; Farbe nach Stand: < 50 % grün, 50–79 % gelb, ≥ 80 % rot (Theme-Farben)
+- einklappbar (▼/▶, Zustand wird gespeichert); eingeklappt: `▶ Claude Pro (2 % · 12 %)`
+- Klick auf den Abschnitt öffnet das Detailfenster
+
+## `/usage-claude` (Slash-Befehl, auch in der Befehlspalette)
+```
+ Claude-Nutzung                                Pro
+
+ Sitzung · 5 Std                               2 %
+ ▍─────────────────────────────────────────────
+ Reset heute 18:40 · in 4 h 56 min
+
+ Woche · alle Modelle                         12 %
+ █████▏────────────────────────────────────────
+ Reset Sa 5.12. 03:00 · in 4 T 13 h
+
+ Woche nach Nutzung
+ Claude Code   ████████████████▍───────    69 %
+ Cowork        ███████▍────────────────    31 %
+ Chats         ────────────────────────     0 %
+
+ Extra-Guthaben   aus · 0,00 € von 20,00 €
+
+ Stand 13:46                     r neu · esc zu
+```
+
+## Warnung (Vorschlag)
+Einmaliger Hinweis (Toast), wenn ein Fenster 80 % überschreitet, und nochmal bei 95 %;
+wird nach dem jeweiligen Reset wieder scharf geschaltet.
+
+## Zeiten
+PRoot läuft auf UTC → Anzeige in `Europe/Berlin` (als Plugin-Option `timeZone` änderbar).
+
+## Ablage
+`~/.config/opencode/tui-plugins/claude-usage/`, geladen über `~/.config/opencode/cli.json`
+(TUI-only-Plugins gehören laut Doku dorthin). `cc-sync` fasst diesen Ordner nicht an.
+
+## Dem Umsetzer überlassen
+JSX-Setup für lokale TUI-Plugins, exakte Event-Namen, Fenstergröße, Formatierung von Restzeiten.
