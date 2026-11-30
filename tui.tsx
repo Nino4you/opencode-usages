@@ -3,6 +3,8 @@
 // Design: ./DESIGN.md · Logik (getestet): ./usage.ts
 import { Plugin } from "@opencode/plugin/tui"
 import { createSignal, For, Show } from "solid-js"
+import { registerDashboard } from "./dashboard"
+import type { Subscription } from "./stats"
 import {
   bar,
   claudeMeters,
@@ -28,7 +30,6 @@ const REFRESH_EVERY = 5 * 60_000
 const TICK = 30_000
 const SIDEBAR_BAR = 18
 const DIALOG_BAR = 44
-const OVERVIEW_BAR = 30
 const SHARE_BAR = 22
 
 type ProviderID = "claude" | "go" | "agy"
@@ -433,50 +434,24 @@ export default Plugin.define({
       )
     }
 
-    const OverviewDialog = () => {
-      useReloadKey("all")
-      return (
-        <box gap={1} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
-          <text fg={theme.text.base}>
-            <b>Usages</b>
-          </text>
-          <For each={providers()}>
-            {(p) => (
-              <box>
-                <box flexDirection="row" justifyContent="space-between">
-                  <text fg={theme.text.base}>
-                    <b>{p.name}</b>
-                  </text>
-                  <text fg={theme.text.muted}>
-                    {p.loading ? "lädt…" : p.fetchedAt ? `Stand ${formatClock(p.fetchedAt, tz)}` : ""}
-                  </text>
-                </box>
-                <For each={p.meters}>{(meter) => <MeterRow meter={meter} width={OVERVIEW_BAR} labelWidth={5} />}</For>
-                <Show when={p.note}>
-                  {(note) => (
-                    <text fg={p.meters.length ? theme.text.feedback.warning.base : theme.text.muted}>{note()}</text>
-                  )}
-                </Show>
-              </box>
-            )}
-          </For>
-          <box flexDirection="row" justifyContent="flex-end">
-            <text fg={theme.text.muted}>r neu · esc zu</text>
-          </box>
-        </box>
-      )
-    }
-
     function openProvider(id: ProviderID) {
       context.ui.dialog.show(() => <ProviderDialog id={id} />)
       context.ui.dialog.set({ size: "medium" })
       if (id !== "agy") refresh(id, true)
     }
-    function openOverview() {
-      context.ui.dialog.show(() => <OverviewDialog />)
-      context.ui.dialog.set({ size: "medium" })
-      refresh("all", true)
-    }
+    const subscriptions: Subscription[] = Array.isArray(context.options.subscriptions)
+      ? context.options.subscriptions
+      : [
+          { name: "Claude Pro", group: "Claude", monthlyUSD: 20 }, // Listenpreis laut Anthropic
+          { name: "OpenCode Go", group: "OpenCode Go", monthlyUSD: 10 }, // laut opencode.ai/docs/console/go
+        ]
+    const dashboard = registerDashboard(context, {
+      tz,
+      subscriptions,
+      providers,
+      color,
+      refreshLimits: () => refresh("all", true),
+    })
 
     // ---------- Einhängen ----------
     context.ui.slot({ prepend: "sidebar.footer", render: () => <Sidebar /> })
@@ -485,11 +460,11 @@ export default Plugin.define({
       commands: [
         {
           id: "usages.show",
-          title: "Usages: alle Anbieter",
+          title: "Usages: Dashboard",
           group: "Usages",
           palette: true,
           slash: { name: "usages" },
-          run: () => openOverview(),
+          run: () => dashboard.open(),
         },
         {
           id: "usages.claude",
@@ -517,6 +492,7 @@ export default Plugin.define({
 
     return () => {
       stopEvent()
+      dashboard.dispose()
       clearInterval(refreshTimer)
       clearInterval(tickTimer)
     }

@@ -342,3 +342,19 @@ export function shortDate(date: string): string {
   const [, m, d] = date.split("-").map(Number)
   return `${d}.${m}.`
 }
+
+/** Eine Diagrammzeile als Farbstücke: jede Zelle `barWidth` Zeichen breit, `gap` Leerzeichen zwischen Säulen. */
+export function runs(cells: (number | null)[], barWidth: number, gap: number): { text: string; group: number | null }[] {
+  const out: { text: string; group: number | null }[] = []
+  const push = (text: string, group: number | null) => {
+    if (!text) return
+    const last = out[out.length - 1]
+    if (last && last.group === group) last.text += text
+    else out.push({ text, group })
+  }
+  cells.forEach((group, i) => {
+    if (i > 0) push(" ".repeat(gap), null)
+    push((group === null ? " " : "█").repeat(barWidth), group)
+  })
+  return out
+}

@@ -131,3 +131,12 @@ Vollbild-Seite (Plugin-Route) statt kleinem Fenster; `/usage-claude` und `/usage
 - **Bezahlt / gespart:** Abo-Preise als Plugin-Option `subscriptions`, Standard Claude Pro 20 $/Monat (Listenpreis),
   OpenCode Go 10 $/Monat (Doku); anteilig auf den Zeitraum (Monat = 30,44 Tage); dazu tatsächliche Go-Kosten aus der Statistik.
 - **Tasten:** ←/→ Zeitraum, `r` neu laden, `esc`/`q` zurück.
+
+### Nachträge zum Dashboard (Nutzerfeedback 2026-11-30)
+- **Nicht über den ganzen Bildschirm:** Dashboard als Seitenpanel (`session.panel`) neben dem Chat; `f` schaltet Vollbild,
+  `esc` schließt. Ohne offene Session: großes Fenster (`xlarge`). Auf schmalen Terminals macht OpenCode das Panel selbst
+  bildschirmfüllend.
+- **Übersichtlicher:** abgerundete Boxen mit Titel je Bereich; Blickfang „Lohnt sich dein Abo?“ (Abo anteilig vs.
+  API-Gegenwert als Balken + Faktor); Limits je Fenster eine Zeile mit Reset; „Verbrauch“ als kleine Tabelle; Anbieter und
+  Modelle ab 118 Zeichen Innenbreite nebeneinander; Kopfzeile und Tastenhinweise stehen fest, nur der Inhalt scrollt.
+- **Fehlergrenze:** Zeichenfehler im Dashboard werden als Text angezeigt statt die Oberfläche zu leeren.

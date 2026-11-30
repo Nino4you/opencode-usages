@@ -13,6 +13,7 @@ import {
   parseTranscript,
   priceFor,
   priceIndex,
+  runs,
   summarize,
   type Row,
 } from "./stats"
@@ -263,5 +264,20 @@ describe("bucket", () => {
 describe("shortDate", () => {
   test("Tag.Monat.", () => {
     expect(shortDate("2026-11-02")).toBe("2.11.")
+  })
+})
+
+describe("runs", () => {
+  test("Zellen zu Farbstücken, Lücken nur zwischen Säulen", () => {
+    expect(runs([0, 0, null, 1], 2, 1)).toEqual([
+      { text: "██", group: 0 },
+      { text: " ", group: null },
+      { text: "██", group: 0 },
+      { text: "    ", group: null },
+      { text: "██", group: 1 },
+    ])
+  })
+  test("ohne Lücke verschmelzen gleiche Gruppen", () => {
+    expect(runs([2, 2, 2], 1, 0)).toEqual([{ text: "███", group: 2 }])
   })
 })
