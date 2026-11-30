@@ -246,11 +246,15 @@ export async function fetchUsage(creds: Creds, now: Date, fetchFn: typeof fetch 
     return { ok: false, reason: "rate-limit", detail: "HTTP 429", retryAfterMs }
   }
   if (!res.ok) return { ok: false, reason: "http", detail: `HTTP ${res.status}` }
+  let snapshot: Snapshot
   try {
-    return { ok: true, snapshot: parseUsage(await res.json(), creds.plan, now) }
+    snapshot = parseUsage(await res.json(), creds.plan, now)
   } catch {
     return { ok: false, reason: "http", detail: "ungültige Antwort" }
   }
+  // Undokumentierter Endpunkt: ohne beide Hauptfenster lieber Fehler melden als gute Werte überschreiben
+  if (!snapshot.session && !snapshot.week) return { ok: false, reason: "http", detail: "unerwartete Antwort" }
+  return { ok: true, snapshot }
 }
 
 /**
@@ -321,4 +325,10 @@ export function nextWarnings(
     }
   }
   return { state: next, messages }
+}
+
+/** Kurzform für einen eingeklappten Anbieter; alte Werte nach einem Fehler bekommen ein Warnzeichen. */
+export function collapsedText(meters: Meter[], note: string | null): string {
+  if (!meters.length) return note ?? ""
+  return note ? `⚠ ${summary(meters)}` : summary(meters)
 }

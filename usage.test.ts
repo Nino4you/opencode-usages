@@ -5,6 +5,7 @@ import { join } from "node:path"
 import {
   bar,
   claudeMeters,
+  collapsedText,
   parseGoLimits,
   summary,
   type Meter,
@@ -226,6 +227,13 @@ describe("fetchUsage", () => {
   test("429 ohne Retry-After wartet 5 Minuten", async () => {
     expect(await fetchUsage(creds, NOW, respond(429))).toMatchObject({ reason: "rate-limit", retryAfterMs: 300_000 })
   })
+  test("200 mit unerwartetem Aufbau ist ein Fehler und löscht keine Werte", async () => {
+    expect(await fetchUsage(creds, NOW, respond(200, { neu: true }))).toEqual({
+      ok: false,
+      reason: "http",
+      detail: "unerwartete Antwort",
+    })
+  })
   test("Netzwerkfehler", async () => {
     const boom = (async () => {
       throw new Error("offline")
@@ -344,5 +352,19 @@ describe("nextWarnings", () => {
     let r = nextWarnings({}, CLAUDE, week(81))
     r = nextWarnings(r.state, GO, week(81))
     expect(r.messages).toEqual(["OpenCode Go Woche: 81 % verbraucht"])
+  })
+})
+
+describe("collapsedText", () => {
+  const meters = parseGoLimits(GO_SAMPLE)!
+  test("ohne Fehler die Prozente", () => {
+    expect(collapsedText(meters, null)).toBe("2 % · 20 % · 22 %")
+  })
+  test("bei Fehler mit alten Werten ein Warnzeichen davor", () => {
+    expect(collapsedText(meters, "Offline – zeige letzten Stand")).toBe("⚠ 2 % · 20 % · 22 %")
+  })
+  test("ohne Werte der Hinweis", () => {
+    expect(collapsedText([], "nicht eingerichtet")).toBe("nicht eingerichtet")
+    expect(collapsedText([], null)).toBe("")
   })
 })

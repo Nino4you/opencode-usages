@@ -6,6 +6,7 @@ import { createSignal, For, Show } from "solid-js"
 import {
   bar,
   claudeMeters,
+  collapsedText,
   fetchUsage,
   formatAge,
   formatClock,
@@ -16,7 +17,6 @@ import {
   parseGoLimits,
   reviveSnapshot,
   shouldFetch,
-  summary,
   type FetchResult,
   type Meter,
   type Snapshot,
@@ -281,7 +281,7 @@ export default Plugin.define({
       const right = () => {
         const p = props.provider
         if (open()) return p.loading ? "lädt…" : p.fetchedAt ? formatAge(p.fetchedAt, now()) : ""
-        return p.meters.length ? summary(p.meters) : (p.note ?? "")
+        return collapsedText(p.meters, p.note)
       }
       return (
         <box>
