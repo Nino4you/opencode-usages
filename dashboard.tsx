@@ -14,9 +14,12 @@ import {
   dayWindows,
   formatTokens,
   formatUSD,
+  groupFor,
   GROUPS,
   openCodeRows,
+  priceFor,
   priceIndex,
+  priceKeys,
   runs,
   shortDate,
   shouldFetchPrices,
@@ -72,16 +75,21 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
         }),
       )
     }
-    for (const w of windows) if (w.date !== today) rows.push(...(days.cache[w.date] ?? []))
+    for (const w of windows) {
+      if (w.date !== today) rows.push(...(days.cache[w.date] ?? []).map((r) => ({ ...r, group: groupFor(r.provider, r.model) })))
+    }
     return rows
   }
 
   async function loadPrices(rows: Row[]): Promise<Record<string, Price>> {
-    const providers = new Set(rows.map((r) => r.provider))
+    const providers = new Set(rows.flatMap((r) => priceKeys(r).map((k) => k.split("/")[0])))
     // Schlüssel wie in priceFor; ein neues Modell, das beim letzten Laden noch nicht gefragt war, löst Neuladen aus
-    const keys = new Set(rows.filter((r) => !r.model.endsWith("-free")).map((r) => `${r.provider}/${r.model}`))
+    const nonFree = rows.filter((r) => !r.model.endsWith("-free"))
+    const keys = new Set(nonFree.map((r) => `${r.provider}/${r.model}`))
     const asked = new Set<string>(prices.asked)
-    const complete = [...providers].every((p) => prices.providers.includes(p)) && [...keys].every((k) => k in prices.index || asked.has(k))
+    const complete =
+      [...providers].every((p) => prices.providers.includes(p)) &&
+      nonFree.every((r) => priceFor(r, prices.index) !== null || asked.has(`${r.provider}/${r.model}`))
     if (!shouldFetchPrices({ now: Date.now(), fetchedAt: prices.fetchedAt, failedAt: prices.failedAt, complete })) return prices.index
     try {
       const res = await fetch(MODELS_DEV, { signal: AbortSignal.timeout(15_000) })
@@ -109,6 +117,7 @@ export function registerDashboard(context: any, deps: DashboardDeps): { open: ()
     const groupColor: Record<Group, unknown> = {
       Claude: theme.text.feedback.warning.base,
       "OpenCode Go": theme.text.feedback.info.base,
+      Antigravity: theme.text.feedback.error.base,
       OpenAI: theme.text.feedback.success.base,
       Kostenlos: theme.text.muted,
       Sonstige: theme.text.base, // text.action.primary ist keine Farbe, sondern ein Objekt (.disabled …)

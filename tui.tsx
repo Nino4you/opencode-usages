@@ -13,6 +13,7 @@ import {
   formatAge,
   formatClock,
   formatReset,
+  hasAntigravity,
   level,
   loadCredentials,
   nextWarnings,
@@ -123,6 +124,8 @@ export default Plugin.define({
         loading: loading().claude,
       }
     }
+    const loc = () => context.location ?? context.data.location.default()
+
     const goView = (): ProviderView => {
       const meters = parseGoLimits(data.go.raw)
       const fetched = toDate(data.go.fetchedAt)
@@ -135,14 +138,21 @@ export default Plugin.define({
         loading: loading().go,
       }
     }
-    const agyView = (): ProviderView => ({
-      id: "agy",
-      name: "Antigravity",
-      meters: [],
-      fetchedAt: null,
-      note: "nicht eingerichtet",
-      loading: false,
-    })
+    const agyView = (): ProviderView => {
+      const l = loc()
+      const connected = hasAntigravity(
+        context.data.location.provider.list(l),
+        context.data.location.model.list(l),
+      )
+      return {
+        id: "agy",
+        name: "Antigravity",
+        meters: [],
+        fetchedAt: null,
+        note: connected ? "verbunden (Limits: agy /usage)" : "nicht eingerichtet",
+        loading: false,
+      }
+    }
     const providers = () => [claudeView(), goView(), agyView()]
     const providerView = (id: ProviderID) => providers().find((p) => p.id === id)!
 
@@ -206,7 +216,7 @@ export default Plugin.define({
           d.go.lastAttemptAt = start.toISOString()
         })
         try {
-          const location = context.location ?? context.data.location.default()
+          const location = loc()
           const res = await context.client.experimental.usage.limits({ location: { directory: location.directory } })
           const raw = JSON.parse(JSON.stringify(res.data ?? null))
           const meters = parseGoLimits(raw)
@@ -232,9 +242,16 @@ export default Plugin.define({
       return goInflight
     }
 
+    const refreshAgy = () => {
+      const l = loc()
+      void context.data.location.provider.sync(l).catch(() => {})
+      void context.data.location.model.sync(l).catch(() => {})
+    }
+
     const refresh = (id: ProviderID | "all", force = false) => {
       if (id === "claude" || id === "all") void refreshClaude(force)
       if (id === "go" || id === "all") void refreshGo(force)
+      if (id === "agy" || id === "all") refreshAgy()
     }
 
     // ---------- Bausteine ----------
@@ -437,7 +454,7 @@ export default Plugin.define({
     function openProvider(id: ProviderID) {
       context.ui.dialog.show(() => <ProviderDialog id={id} />)
       context.ui.dialog.set({ size: "medium" })
-      if (id !== "agy") refresh(id, true)
+      refresh(id, true)
     }
     const subscriptions: Subscription[] = Array.isArray(context.options.subscriptions)
       ? context.options.subscriptions

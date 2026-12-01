@@ -3,7 +3,7 @@
 
 export type Tokens = { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number }
 export type Price = { input: number; output: number; cacheRead: number; cacheWrite: number } // $ pro 1 Mio. Tokens
-export type Group = "Claude" | "OpenCode Go" | "OpenAI" | "Kostenlos" | "Sonstige"
+export type Group = "Claude" | "OpenCode Go" | "Antigravity" | "OpenAI" | "Kostenlos" | "Sonstige"
 export type Via = "Claude Code" | "OpenCode"
 export type Row = { date: string; group: Group; via: Via; provider: string; model: string; tokens: Tokens; cost: number }
 export type ClaudeEntry = { id: string; timestamp: string; model: string; entrypoint: string; tokens: Tokens }
@@ -16,7 +16,7 @@ export type Summary = {
   claudeVia: (Agg & { via: Via })[]
 }
 
-export const GROUPS: Group[] = ["Claude", "OpenCode Go", "OpenAI", "Kostenlos", "Sonstige"]
+export const GROUPS: Group[] = ["Claude", "OpenCode Go", "Antigravity", "OpenAI", "Kostenlos", "Sonstige"]
 const ZERO_PRICE: Price = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 const DAY = 86_400_000
 
@@ -147,9 +147,10 @@ export function claudeRows(entries: ClaudeEntry[], tz: string): Row[] {
 
 // ---------- OpenCode-Statistik ----------
 
-function groupFor(provider: string, model: string): Group {
+export function groupFor(provider: string, model: string): Group {
   if (model.endsWith("-free")) return "Kostenlos"
   if (provider === "opencode-go") return "OpenCode Go"
+  if (provider === "antigravity-acp" || provider.startsWith("antigravity")) return "Antigravity"
   if (provider === "openai") return "OpenAI"
   if (provider === "anthropic") return "Claude"
   return "Sonstige"
@@ -203,9 +204,20 @@ export function priceIndex(catalog: unknown): Record<string, Price> {
   return index
 }
 
+export function priceKeys(row: Row): string[] {
+  const keys = [`${row.provider}/${row.model}`]
+  if (row.provider === "antigravity-acp" || row.provider.startsWith("antigravity")) {
+    keys.push(`anthropic/${row.model}`, `google/${row.model}`)
+  }
+  return keys
+}
+
 export function priceFor(row: Row, index: Record<string, Price>): Price | null {
   if (row.model.endsWith("-free")) return ZERO_PRICE
-  return index[`${row.provider}/${row.model}`] ?? null
+  for (const key of priceKeys(row)) {
+    if (index[key]) return index[key]
+  }
+  return null
 }
 
 export function apiValue(t: Tokens, p: Price): number {

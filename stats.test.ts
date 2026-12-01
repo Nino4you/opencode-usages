@@ -143,10 +143,23 @@ describe("openCodeRows", () => {
   test("kaputte Daten ergeben keine Zeilen", () => {
     expect(openCodeRows("2026-11-30", null)).toEqual([])
   })
+  test("antigravity-acp wird Gruppe Antigravity zugeordnet", () => {
+    const rows = openCodeRows("2026-11-30", {
+      models: [
+        { model: { providerID: "antigravity-acp", id: "gemini-4-neon" }, tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0 },
+        { model: { providerID: "antigravity-acp", id: "claude-opus-5-5" }, tokens: { input: 20, output: 10, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0 },
+      ],
+    })
+    expect(rows.map((r) => [r.group, r.provider, r.model])).toEqual([
+      ["Antigravity", "antigravity-acp", "gemini-4-neon"],
+      ["Antigravity", "antigravity-acp", "claude-opus-5-5"],
+    ])
+  })
 })
 
 const CATALOG = {
   anthropic: { models: { "claude-opus-5-5": { cost: { input: 4, output: 20, cache_read: 0.2, cache_write: 5 } } } },
+  google: { models: { "gemini-4-neon": { cost: { input: 2, output: 12, cache_read: 0.5 } } } },
   "opencode-go": { models: { "deepseek-v4.1-flash": { cost: { input: 0.15, output: 0.6, cache_read: 0.003 } } } },
   openai: { models: { "gpt-6.1-sol": {} } },
 }
@@ -165,6 +178,14 @@ describe("Preise", () => {
     expect(priceFor(oc[0], index)).toEqual(index["opencode-go/deepseek-v4.1-flash"])
     expect(priceFor(oc[2], index)).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }) // -free
     expect(priceFor(oc[1], index)).toBeNull() // Modell ohne Preis
+    const agyRows = openCodeRows("2026-11-30", {
+      models: [
+        { model: { providerID: "antigravity-acp", id: "gemini-4-neon" }, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0 },
+        { model: { providerID: "antigravity-acp", id: "claude-opus-5-5" }, tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0 },
+      ],
+    })
+    expect(priceFor(agyRows[0], index)).toEqual(index["google/gemini-4-neon"])
+    expect(priceFor(agyRows[1], index)).toEqual(index["anthropic/claude-opus-5-5"])
   })
   test("API-Gegenwert: 1h-Cache doppelter Eingabepreis, Reasoning zum Ausgabepreis", () => {
     const opus = claudeRows(parseTranscript(TRANSCRIPT), TZ).find((r) => r.model === "claude-opus-5-5")!
@@ -265,7 +286,7 @@ describe("subscriptionCost", () => {
 describe("bucket", () => {
   const perDay = Array.from({ length: 90 }, (_, i) => ({
     date: new Date(Date.UTC(2026, 8, 2 + i)).toISOString().slice(0, 10),
-    byGroup: { Claude: i, "OpenCode Go": 1, OpenAI: 0, Kostenlos: 0, Sonstige: 0 },
+    byGroup: { Claude: i, "OpenCode Go": 1, Antigravity: 0, OpenAI: 0, Kostenlos: 0, Sonstige: 0 },
   }))
   test("passt schon → unverändert", () => {
     expect(bucket(perDay.slice(0, 7), 30)).toEqual(perDay.slice(0, 7))

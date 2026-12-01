@@ -332,3 +332,13 @@ export function collapsedText(meters: Meter[], note: string | null): string {
   if (!meters.length) return note ?? ""
   return note ? `⚠ ${summary(meters)}` : summary(meters)
 }
+
+/** Erkennt, ob Antigravity (`antigravity-acp` oder `antigravity*`) in OpenCode aktiv ist. */
+export function hasAntigravity(
+  providers: readonly { id?: string }[] | undefined,
+  models: readonly { providerID?: string }[] | undefined,
+): boolean {
+  const isAgy = (id: string | undefined) =>
+    typeof id === "string" && (id === "antigravity-acp" || id.startsWith("antigravity"))
+  return Boolean(providers?.some((p) => isAgy(p.id)) || models?.some((m) => isAgy(m.providerID)))
+}

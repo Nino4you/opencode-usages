@@ -16,6 +16,7 @@ import {
   shouldFetch,
   formatMoney,
   formatReset,
+  hasAntigravity,
   level,
   loadCredentials,
   nextWarnings,
@@ -366,5 +367,17 @@ describe("collapsedText", () => {
   test("ohne Werte der Hinweis", () => {
     expect(collapsedText([], "nicht eingerichtet")).toBe("nicht eingerichtet")
     expect(collapsedText([], null)).toBe("")
+  })
+})
+
+describe("hasAntigravity", () => {
+  test("erkennt antigravity-acp über Provider oder Modelle", () => {
+    expect(hasAntigravity([{ id: "claude-agent" }, { id: "antigravity-acp" }], undefined)).toBe(true)
+    expect(hasAntigravity([], [{ providerID: "antigravity-acp" }])).toBe(true)
+    expect(hasAntigravity([{ id: "antigravity" }], [])).toBe(true)
+  })
+  test("gibt false zurück, wenn kein Antigravity vorhanden ist", () => {
+    expect(hasAntigravity(undefined, undefined)).toBe(false)
+    expect(hasAntigravity([{ id: "claude-agent" }], [{ providerID: "opencode-go" }])).toBe(false)
   })
 })

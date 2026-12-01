@@ -3,9 +3,10 @@
 Plugin für die Terminal-Oberfläche von [OpenCode](https://opencode.ai) (V2). Es zeigt, wie viel von deinen
 Abo-Limits verbraucht ist und was dein Token-Verbrauch zu API-Listenpreisen wert wäre.
 
-- **Seitenleiste „Usages“**: Claude (5-Stunden- und Wochenlimit), OpenCode Go (5 Std, Woche, Monat) und ein
-  Platzhalter für Antigravity, jeweils mit Reset-Zeiten. Ab 50 % färben sich die Balken gelb, ab 80 % rot, bei 80 und
-  95 % kommt ein Hinweis. Jeder Anbieter lässt sich einklappen.
+- **Seitenleiste „Usages“**: Claude (5-Stunden- und Wochenlimit), OpenCode Go (5 Std, Woche, Monat) sowie
+  Verbindungsstatus für Antigravity (`antigravity-acp`; Limits lassen sich mangels öffentlicher API direkt über `agy`
+  mit `/usage` prüfen). Ab 50 % färben sich die Balken gelb, ab 80 % rot, bei 80 und 95 % kommt ein Hinweis. Jeder
+  Anbieter lässt sich einklappen.
 - **`/usages`**: Dashboard als Seitenpanel neben dem Chat
   - „Lohnt sich dein Abo?“: API-Gegenwert gegen den anteiligen Abo-Preis
   - Tokens pro Tag als gestapeltes Diagramm nach Anbieter (7, 30 oder 90 Tage)
@@ -49,7 +50,7 @@ OpenCode lädt die Änderung automatisch.
 ```
 
 `subscriptions` bestimmt, womit der API-Gegenwert verglichen wird (anteilig auf den Zeitraum, Monat = 30,44 Tage).
-Gültige Gruppen: `Claude`, `OpenCode Go`, `OpenAI`, `Kostenlos`, `Sonstige`.
+Gültige Gruppen: `Claude`, `OpenCode Go`, `Antigravity`, `OpenAI`, `Kostenlos`, `Sonstige`.
 
 ## Woher die Zahlen kommen
 
